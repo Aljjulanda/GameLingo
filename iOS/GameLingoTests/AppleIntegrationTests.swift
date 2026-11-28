@@ -466,6 +466,25 @@ final class AppleIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(sample.residentBytes,0)
         XCTAssertTrue(sample.cpu.isFinite); XCTAssertGreaterThanOrEqual(sample.cpu,0)
     }
+    func testManualReadingWithoutFramesRetainsItsAcquisitionTimeout() async throws {
+        let translator = OfflineTranslator(folder:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let pipeline = FramePipeline(translator:translator,publish:{ _ in })
+        defer { pipeline.stop() }
+        let timedOut = expectation(description:"Existing six-second fresh-frame timeout survives video starvation")
+        let ticket = UUID()
+        pipeline.onReading = { observed,active,pages,status in
+            XCTAssertEqual(observed,ticket)
+            XCTAssertTrue(pages.isEmpty)
+            if !active {
+                XCTAssertTrue(status.contains("لم يصل إطار PS5 جديد"),status)
+                timedOut.fulfill()
+            }
+        }
+        pipeline.start(roi:.dialogue,mode:.balanced)
+        pipeline.requestReading(ticket:ticket)
+        await fulfillment(of:[timedOut],timeout:9)
+        pipeline.onReading = nil
+    }
     func testManualSmartReadingUsesFreshFrameAndReturnsToDialogue() async throws {
         let folder = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"en_ar",withExtension:nil))
         let translator = OfflineTranslator(folder:folder)

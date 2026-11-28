@@ -373,7 +373,13 @@ final class FramePipeline {
     private func sample() {
         let now = ProcessInfo.processInfo.systemUptime
         if frameAge >= 1.8 && !sourceStalled {
-            sourceStalled = true; runID = UUID(); pending = nil; tracker.reset(); signature = FrameSignature()
+            sourceStalled = true
+            // Manual reading owns a freshly acquired still frame. A missing
+            // video heartbeat must not discard its inference or its existing
+            // six-second acquisition timeout. Explicit interruptions still
+            // cancel reading through their normal runID/finishReading paths.
+            if !reading { runID = UUID() }
+            pending = nil; tracker.reset(); signature = FrameSignature()
             spatial.invalidate(); spatialRegions = []; clearMenu()
             publish(TVProtocol.envelope("subtitle_clear"))
         }

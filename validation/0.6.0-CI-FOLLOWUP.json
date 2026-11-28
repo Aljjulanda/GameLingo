@@ -1,0 +1,46 @@
+{
+  "date": "2026-11-29",
+  "source_commit": "1afd0ff592284e28f897f59b83db1875ec5a30ae",
+  "completed_runs": [
+    {
+      "id": 46191079777,
+      "url": "https://github.com/Aljjulanda/GameLingo/actions/runs/46191079777",
+      "core": "success",
+      "tv": "failed: lintVitalRelease ExpiredTargetSdkVersion",
+      "tv_unit_test_task": "completed successfully",
+      "tv_unsigned_apk_complete": false
+    },
+    {
+      "id": 46191079746,
+      "url": "https://github.com/Aljjulanda/GameLingo/actions/runs/46191079746",
+      "core": "success",
+      "unsigned_archive_and_packaging": "success on runner",
+      "ipa_published": false,
+      "native_cases": 82,
+      "passed_cases": 75,
+      "failed_cases": 1,
+      "failed_assertions": 4,
+      "skipped_cases": 6,
+      "failing_case": "AppleIntegrationTests.testManualSmartReadingUsesFreshFrameAndReturnsToDialogue",
+      "files_ui": "not run"
+    }
+  ],
+  "followup_checks": {
+    "source_validation": "passed: 89 Swift files; 43 preserved platform files",
+    "portable060": "5 passed",
+    "synthetic_ipa_packaging": "6 passed",
+    "swift_syntax": {
+      "files": [
+        "iOS/GameLingo/VideoProcessing/FramePipeline.swift",
+        "iOS/GameLingoTests/AppleIntegrationTests.swift"
+      ],
+      "errors": [],
+      "is_typecheck": false
+    },
+    "lint_xml": "parsed; only ExpiredTargetSdkVersion becomes warning; targetSdk 32 unchanged",
+    "user_file_hash_preserved": true,
+    "native_regression": "not executed locally; pending new CI"
+  },
+  "new_build_started": false,
+  "device_validation_performed": false
+}

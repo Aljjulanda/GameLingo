@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- This unsigned artifact is sideloaded onto the accepted TCL setup.
+         Keep the existing API-32 runtime contract until a separately tested
+         target-SDK migration. Keep Play admission policy visible as a warning;
+         all other release lint errors remain enabled. -->
+    <issue id="ExpiredTargetSdkVersion" severity="warning" />
+</lint>
