@@ -8,6 +8,8 @@ struct InstalledGamePack: Codable, Identifiable {
 struct GamePackRegistry: Codable {
     var packs: [InstalledGamePack] = []
     var selectedGame: String?
+    var aliases: [VerifiedGameAlias]? = nil
+    var aliasMap: [String:String] { (try? VerifiedGameAlias.validatedMap(aliases ?? [])) ?? [:] }
 }
 struct GamePackState {
     var registry = GamePackRegistry()
@@ -27,6 +29,13 @@ final class TranslationPackStore {
     func configureQuality(_ value: PackQualityOptions) { queue.async { self.quality = value } }
     var outputKey: String {
         queue.sync { "\(activation)/\(state.registry.selectedGame ?? "")/\(state.loaded ? 1 : 0)/\(quality.key)" }
+    }
+    /// Durable cache namespace: activation counters are deliberately excluded.
+    var spatialVersion: String {
+        queue.sync {
+            let pack = state.registry.packs.first { $0.manifest.gameId == state.registry.selectedGame && $0.enabled }
+            return "spatial-v1/"+(pack?.manifest.databaseSha256 ?? "local")+"/"+quality.key
+        }
     }
     func qualityNames(_ completion: @escaping (String?,String?,[GameName]) -> Void) {
         queue.async { [self] in
@@ -70,6 +79,7 @@ final class TranslationPackStore {
                 if FileManager.default.fileExists(atPath:file.path) {
                     let data = try Data(contentsOf:file); guard data.count <= 262144 else { throw PackFailure.size }
                     let registry = try JSONDecoder().decode(GamePackRegistry.self,from:data)
+                    _ = try VerifiedGameAlias.validatedMap(registry.aliases ?? [])
                     guard registry.packs.count <= 32, Set(registry.packs.map(\.id)).count == registry.packs.count,
                           Set(registry.packs.map { $0.manifest.gameId }).count == registry.packs.count else { throw PackFailure.invalid }
                     for item in registry.packs { guard UUID(uuidString:item.id) != nil else { throw PackFailure.invalid }; try item.manifest.validate() }
@@ -115,10 +125,29 @@ final class TranslationPackStore {
     func changeSelection(game: String?) {
         queue.async { [self] in
             do {
+                let game = game.map { state.registry.aliasMap[$0] ?? $0 }
                 guard game == nil || game.map(UserDataFile.validGame) == true else { throw PackFailure.invalid }
                 if state.registry.selectedGame == game && (state.loaded || game == nil) { return }
                 var next = state.registry; next.selectedGame = game; try save(next); state.registry = next; activate()
             } catch { state.error = "تعذر حفظ اختيار اللعبة"; notify() }
+        }
+    }
+    /// Only an explicit same-game selection creates an alias. Never infer one
+    /// from similar titles, OCR, UUID shape, or the presence of an old pack.
+    func linkAlias(_ alias: String, to canonical: String) {
+        queue.async { [self] in
+            do {
+                guard state.registry.packs.contains(where:{$0.manifest.gameId == canonical}),
+                      !state.registry.packs.contains(where:{$0.manifest.gameId == alias}),
+                      state.registry.aliasMap[alias] == nil || state.registry.aliasMap[alias] == canonical else { throw PackFailure.invalid }
+                var next = state.registry
+                let entries = (next.aliases ?? []).filter { $0.alias != alias }+[VerifiedGameAlias(alias:alias,canonical:canonical,evidence:"Explicit same-game pack selection")]
+                _ = try VerifiedGameAlias.validatedMap(entries)
+                let backup = root.appendingPathComponent("library-before-060.json")
+                if !FileManager.default.fileExists(atPath:backup.path) { try UserDataFile.write(JSONEncoder().encode(state.registry),to:backup) }
+                next.aliases = entries; next.selectedGame = canonical
+                try save(next); state.registry = next; activate()
+            } catch { state.error = "Game identity link failed; original scopes retained."; notify() }
         }
     }
     func enable(_ id: String, _ enabled: Bool) {
@@ -150,6 +179,7 @@ final class TranslationPackStore {
     }
     func sampleState(_ completion: @escaping (GamePackState) -> Void) { queue.async { let value = self.state; DispatchQueue.main.async { completion(value) } } }
     func recordArgos() { queue.async { self.metrics.argos += 1 } }
+    func recordArgosInference() { queue.async { self.metrics.actualArgosInferences += 1 } }
     func recordDialogue(_ id: String) {
         queue.async { [self] in if eventIDs.get(id) == nil { eventIDs.put(true,for:id); metrics.dialogueEvents += 1 } }
     }
@@ -188,6 +218,7 @@ final class TranslationPackStore {
             do {
                 let result = try database.lookup(source,category:category,quality:quality)
                 if let text = result.text {
+                    outcome.ocrReference = result.referenceSource
                     metrics.matches += 1
                     if result.kind == .exact { metrics.exact += 1 }
                     else if result.kind == .punctuationless { metrics.punctuationless += 1 }

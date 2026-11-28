@@ -5,9 +5,51 @@ import SQLite3
 import ZIPFoundation
 import UniformTypeIdentifiers
 import UIKit
+import CoreVideo
 @testable import GameLingo
 
 final class PackIntegrationTests: XCTestCase {
+    @MainActor func testVerifiedAliasReopensPackAndPublishesItsActualTranslation() async throws {
+        let root = try folder(), store = TranslationPackStore(root:root.appendingPathComponent("packs"))
+        try await importFile(pack(),to:store)
+        store.linkAlias("game-fixture",to:"fixture"); try await waitLoaded(store)
+        let selected = await state(store)
+        XCTAssertEqual(selected.registry.aliasMap["game-fixture"],"fixture")
+        XCTAssertEqual(selected.registry.selectedGame,"fixture")
+        XCTAssertTrue(FileManager.default.fileExists(atPath:store.root.appendingPathComponent("library-before-060.json").path))
+        let version = store.spatialVersion
+        let reloaded = TranslationPackStore(root:store.root); try await waitLoaded(reloaded)
+        XCTAssertEqual(reloaded.spatialVersion,version)
+        reloaded.changeSelection(game:"game-fixture"); try await waitLoaded(reloaded)
+        let translator = OfflineTranslator(folder:root.appendingPathComponent("no-model"),packs:reloaded)
+        let published = expectation(description:"Actual OCR-to-pack subtitle publication, without Argos model")
+        let pipeline = FramePipeline(translator:translator,softwareImageContext:true) { message in
+            if message["type"] as? String == "subtitle_show" {
+                XCTAssertEqual(message["translated"] as? String,"تحرك الآن.")
+                XCTAssertNil(message["origin"],"No visible dialogue source tag")
+                published.fulfill()
+            }
+        }
+        var quality = QualitySettings(); quality[.measurement] = true
+        pipeline.configureQuality(quality); pipeline.configureNames(nil,snapshot:GameNamesSnapshot(game:"fixture"))
+        let image = UIGraphicsImageRenderer(size:CGSize(width:1280,height:720)).image { context in
+            UIColor.black.setFill(); context.fill(CGRect(x:0,y:0,width:1280,height:720))
+            ("Move now." as NSString).draw(at:CGPoint(x:480,y:530),withAttributes:[.font:UIFont.systemFont(ofSize:38),.foregroundColor:UIColor.white])
+        }
+        var pixels: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault,1280,720,kCVPixelFormatType_32BGRA,[kCVPixelBufferCGImageCompatibilityKey:true,kCVPixelBufferCGBitmapContextCompatibilityKey:true] as CFDictionary,&pixels),kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pixels); CVPixelBufferLockBaseAddress(buffer,[])
+        let bitmap = try XCTUnwrap(CGContext(data:CVPixelBufferGetBaseAddress(buffer),width:1280,height:720,bitsPerComponent:8,bytesPerRow:CVPixelBufferGetBytesPerRow(buffer),space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue))
+        bitmap.translateBy(x:0,y:720); bitmap.scaleBy(x:1,y:-1)
+        UIGraphicsPushContext(bitmap); image.draw(at:.zero); UIGraphicsPopContext(); bitmap.flush()
+        CVPixelBufferUnlockBaseAddress(buffer,[])
+        pipeline.start(roi:.dialogue,mode:.balanced)
+        let feeder = Timer.scheduledTimer(withTimeInterval:0.15,repeats:true) { _ in pipeline.offer(buffer) }
+        defer { feeder.invalidate(); pipeline.stop() }
+        await fulfillment(of:[published],timeout:30)
+        let metrics: HybridMetrics = await withCheckedContinuation { continuation in reloaded.sampleMetrics { continuation.resume(returning:$0) } }
+        XCTAssertEqual(metrics.origins[.packExact],1); XCTAssertEqual(metrics.publishedPack,1)
+    }
     func testQualityImportV2ProfilesAndNamesRetainOriginalAndRollback() async throws {
         let root = try folder(), file = root.appendingPathComponent("quality.json"), store = TranslationPackStore(root:root.appendingPathComponent("packs"))
         let bytes = Data(#"{"game_id":"quality","entries":[{"en":"Arthur: ~z~Stay~n~here?","ar":"آرثر: <C>ابق هنا.</C>"},{"en":"Arthur","ar":"آرثر"},{"en":"Take {0} items.","ar":"خذ {0} أغراض."}]}"#.utf8)

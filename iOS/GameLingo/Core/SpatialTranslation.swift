@@ -19,7 +19,7 @@ enum SpatialRecognition {
     static func category(_ lines: [OCRLine]) -> ScreenCategory {
         let keys = lines.map { key($0.text) }, words = Set(keys)
         if keys.contains(where: { $0.contains("messages") || $0 == "contacts" || $0 == "inbox" }), lines.count >= 2 { return .phone }
-        if keys.contains(where: { $0.hasPrefix("press ") || $0.hasPrefix("hold ") || $0.hasPrefix("tap ") }) { return .tutorial }
+        if keys.contains(where:isInstruction) { return .tutorial }
         if !words.isDisjoint(with:["graphics","audio","accessibility","display","controls","brightness","settings"]), lines.count >= 3 { return .settings }
         if !words.isDisjoint(with:["inventory","weapons","equipment","items"]), lines.count >= 3 { return .inventory }
         if !words.isDisjoint(with:["shop","buy","sell","purchase"]), lines.count >= 3 { return .shop }
@@ -33,8 +33,11 @@ enum SpatialRecognition {
         // Generic lists need geometric and textual evidence; environmental signs alone aren't menus.
         let aligned = lines.filter { l in lines.filter { abs($0.box.x-l.box.x)<0.03 && $0.box.y != l.box.y }.count >= 3 }
         if aligned.count >= 4, keys.contains(where:{["back","select","confirm","cancel"].contains($0)}) { return .menu }
-        if lines.contains(where:isObjective) || keys.contains(where:{$0.hasPrefix("mission:") || $0.hasPrefix("mission objective")}) { return .objective }
+        if lines.contains(where:isObjective) || words.contains("objectives") || keys.contains(where:{$0.hasPrefix("mission:") || $0.hasPrefix("mission objective")}) { return .objective }
         return .gameplay
+    }
+    static func isInstruction(_ text: String) -> Bool {
+        ["press ","hold ","tap ","use the left stick","use the right stick","use l1","use l2","use r1","use r2","release "].contains(where:text.hasPrefix)
     }
     static func isObjective(_ line: OCRLine) -> Bool {
         let text = key(line.text)
@@ -43,7 +46,7 @@ enum SpatialRecognition {
         return ["escape ","lose the ","evade ","reach ","return to ","go to ","find ","follow ","protect ","defend ","collect ","deliver ","meet ","steal ","destroy "].contains(where:text.hasPrefix)
     }
     static func sameObservation(_ a: [OCRLine], _ b: [OCRLine]) -> Bool {
-        a.count == b.count && a.allSatisfy { row in b.contains { key($0.text) == key(row.text) && abs($0.box.x-row.box.x)<0.035 && abs($0.box.y-row.box.y)<0.035 } }
+        a.count == b.count && a.allSatisfy { row in b.contains { key($0.text) == key(row.text) && abs($0.box.x-row.box.x)<0.035 && abs($0.box.y-row.box.y)<0.035 && abs($0.box.w-row.box.w)<0.04 && abs($0.box.h-row.box.h)<0.025 } }
     }
     static func rows(_ lines: [OCRLine], dialogue: SourceBox, category: ScreenCategory) -> [OCRLine] {
         let safe = rows(lines,dialogue:dialogue)
@@ -53,7 +56,7 @@ enum SpatialRecognition {
             return safe.filter { isObjective($0) || key($0.text).hasPrefix("mission:") || key($0.text).hasPrefix("mission objective") }
         }
         if category == .tutorial {
-            return safe.filter { let s = key($0.text); return s.hasPrefix("press ") || s.hasPrefix("hold ") || s.hasPrefix("tap ") }
+            return safe.filter { isInstruction(key($0.text)) }
         }
         return safe
     }
@@ -102,11 +105,12 @@ struct SpatialScreen: Codable {
     var cacheVersion = 1
 }
 struct SpatialMetrics {
+    var unchangedFrames = 0, screenWrites = 0
     var scans = 0, recognized = 0, discoveries = 0, cacheHits = 0, misses = 0, dynamicUpdates = 0, rejected = 0, published = 0
     var observedRows = 0, selectedRows = 0
     var category = "gameplay"
     var recall = LatencySamples()
-    var summary: String { "Spatial scans/discoveries/recognized: \(scans)/\(discoveries)/\(recognized); category/observed/selected: \(category)/\(observedRows)/\(selectedRows); hits/misses/dynamic/rejected/published: \(cacheHits)/\(misses)/\(dynamicUpdates)/\(rejected)/\(published); recall p95 ms: \(recall.p95)" }
+    var summary: String { "Spatial scans/discoveries/recognized: \(scans)/\(discoveries)/\(recognized); unchanged skipped/writes: \(unchangedFrames)/\(screenWrites); category/observed/selected: \(category)/\(observedRows)/\(selectedRows); hits/misses/dynamic/rejected/offered-items (includes leases): \(cacheHits)/\(misses)/\(dynamicUpdates)/\(rejected)/\(published); recall p95 ms: \(recall.p95)" }
 }
 enum SpatialTarget {
     static func valid(source: String, target: String) -> Bool {
@@ -139,7 +143,7 @@ enum SpatialPresentation {
 }
 
 /// Queue-confined SQLite, small page cache, indexed candidate retrieval, no screenshots.
-/// New additive database; old pack/profile/correction/learning files aren't rewritten.
+/// Version 2 retains an in-database backup of unscoped version 1 translations.
 final class SpatialMemoryStore {
     private var db: OpaquePointer?
     init(url: URL) throws {
@@ -150,15 +154,23 @@ final class SpatialMemoryStore {
             try execute("PRAGMA journal_mode=WAL"); try execute("PRAGMA cache_size=-1024"); try execute("PRAGMA mmap_size=0")
             try execute("PRAGMA max_page_count=16384")
             let v = try statement("PRAGMA user_version"); defer{sqlite3_finalize(v)}
-            guard sqlite3_step(v) == SQLITE_ROW, sqlite3_column_int(v,0) <= 1 else { throw PackFailure.unsupported }
+            guard sqlite3_step(v) == SQLITE_ROW, sqlite3_column_int(v,0) <= 2 else { throw PackFailure.unsupported }
+            let previousVersion = sqlite3_column_int(v,0)
+            sqlite3_reset(v)
             try execute("BEGIN IMMEDIATE")
             do {
                 try execute("CREATE TABLE IF NOT EXISTS screens(game TEXT NOT NULL, version TEXT NOT NULL, id TEXT NOT NULL, category TEXT NOT NULL, observed REAL NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(game,version,id))")
                 try execute("CREATE TABLE IF NOT EXISTS anchors(game TEXT NOT NULL, version TEXT NOT NULL, text TEXT NOT NULL, screen TEXT NOT NULL, PRIMARY KEY(game,version,text,screen))")
-                try execute("CREATE TABLE IF NOT EXISTS translations(game TEXT NOT NULL, version TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL, origin TEXT NOT NULL, observed REAL NOT NULL, PRIMARY KEY(game,version,source))")
+                if previousVersion == 1 {
+                    // Transactional and idempotent; retain unscoped legacy rows
+                    // as a backup rather than reuse potentially ambiguous text.
+                    try execute("ALTER TABLE translations RENAME TO translations_v1_backup")
+                    try execute("DROP INDEX IF EXISTS translations_age")
+                }
+                try execute("CREATE TABLE IF NOT EXISTS translations(game TEXT NOT NULL, version TEXT NOT NULL, context TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL, origin TEXT NOT NULL, observed REAL NOT NULL, PRIMARY KEY(game,version,context,source))")
                 try execute("CREATE INDEX IF NOT EXISTS screens_age ON screens(observed)")
                 try execute("CREATE INDEX IF NOT EXISTS translations_age ON translations(observed)")
-                try execute("PRAGMA user_version=1"); try execute("COMMIT")
+                try execute("PRAGMA user_version=2"); try execute("COMMIT")
             } catch { try? execute("ROLLBACK"); throw error }
         } catch { sqlite3_close_v2(db); db = nil; throw error }
     }
@@ -178,15 +190,15 @@ final class SpatialMemoryStore {
         }
     }
     private func text(_ s: OpaquePointer, _ col: Int32) -> String { sqlite3_column_text(s,col).map{String(cString:$0)} ?? "" }
-    func translation(game: String, version: String, source: String) throws -> (String,String)? {
-        let s = try statement("SELECT target,origin FROM translations WHERE game=? AND version=? AND source=?"); defer{sqlite3_finalize(s)}
-        try bind([game,version,SpatialRecognition.key(source)],to:s)
+    func translation(game: String, version: String, source: String, context: String = "legacy") throws -> (String,String)? {
+        let s = try statement("SELECT target,origin FROM translations WHERE game=? AND version=? AND context=? AND source=?"); defer{sqlite3_finalize(s)}
+        try bind([game,version,context,SpatialRecognition.key(source)],to:s)
         return sqlite3_step(s) == SQLITE_ROW ? (text(s,0),text(s,1)) : nil
     }
-    func saveTranslation(game: String, version: String, source: String, target: String, origin: String, now: Double) throws {
+    func saveTranslation(game: String, version: String, source: String, target: String, origin: String, now: Double, context: String = "legacy") throws {
         guard UserDataFile.validGame(game), !TextPrivacy.excluded(source), (1...320).contains(source.count), (1...400).contains(target.count) else { return }
-        let s = try statement("INSERT OR REPLACE INTO translations VALUES(?,?,?,?,?,?)"); defer{sqlite3_finalize(s)}
-        try bind([game,version,SpatialRecognition.key(source),target,origin],to:s); sqlite3_bind_double(s,6,now)
+        let s = try statement("INSERT OR REPLACE INTO translations VALUES(?,?,?,?,?,?,?)"); defer{sqlite3_finalize(s)}
+        try bind([game,version,context,SpatialRecognition.key(source),target,origin],to:s); sqlite3_bind_double(s,7,now)
         guard sqlite3_step(s) == SQLITE_DONE else { throw PackFailure.damaged }
     }
     func recognize(game: String, version: String, rows: [OCRLine], category: ScreenCategory) throws -> SpatialScreen? {
@@ -216,6 +228,9 @@ final class SpatialMemoryStore {
             try bind([screen.game,version,screen.id,screen.category.rawValue],to:s); sqlite3_bind_double(s,5,screen.observed)
             _ = payload.withUnsafeBytes { sqlite3_bind_blob(s,6,$0.baseAddress,Int32(payload.count),unsafeBitCast(-1,to:sqlite3_destructor_type.self)) }
             guard sqlite3_step(s) == SQLITE_DONE else { throw PackFailure.damaged }
+            let remove = try statement("DELETE FROM anchors WHERE game=? AND version=? AND screen=?"); defer { sqlite3_finalize(remove) }
+            try bind([screen.game,version,screen.id],to:remove)
+            guard sqlite3_step(remove) == SQLITE_DONE else { throw PackFailure.damaged }
             let a = try statement("INSERT OR IGNORE INTO anchors VALUES(?,?,?,?)"); defer{sqlite3_finalize(a)}
             for element in screen.elements.filter({!$0.dynamic}).prefix(12) {
                 sqlite3_reset(a); sqlite3_clear_bindings(a); try bind([screen.game,version,element.normalized,screen.id],to:a)

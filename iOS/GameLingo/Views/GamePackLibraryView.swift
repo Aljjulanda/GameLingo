@@ -65,7 +65,10 @@ final class GamePackLibrary: ObservableObject {
         store.enable(pack.id,true); store.changeSelection(game:game)
     }
     var method: String {
-        state.loaded ? "حزمة اللعبة المختارة ثم Argos عند الحاجة" : "Argos المحلي"
+        if state.loaded { return "Active pack: "+(state.registry.packs.first{$0.manifest.gameId == state.registry.selectedGame && $0.enabled}?.manifest.gameTitle ?? "unknown")+" · Argos fallback" }
+        if let error = state.error { return "Active pack: none · "+error }
+        guard let game = state.registry.selectedGame else { return "Active pack: none · no game selected · local Argos" }
+        return state.registry.packs.contains(where:{$0.manifest.gameId == game}) ? "Active pack: none · disabled or loading · local Argos" : "Active pack: none · no pack for selected game ID · local Argos"
     }
 }
 
@@ -126,6 +129,11 @@ struct GamePackLibraryView: View {
                                 Text("تم فحص البنية والسلامة عند الاستيراد. قد تُرفض بعض المداخل أثناء البحث بسبب الغموض؛ الفحص لا يثبت جودة الترجمة أو مصدرها البشري.").font(.footnote)
                             }
                             Section("التفعيل") {
+                                if model.currentGame != "general", model.currentGame != pack.manifest.gameId,
+                                   !library.state.registry.packs.contains(where:{$0.manifest.gameId == model.currentGame}) {
+                                    Button("Use this pack for the current game (same game)") { model.linkPackToCurrentGame(pack) }
+                                    Text("Link only if both entries identify the same game. Existing profiles and learning are preserved.").font(.footnote)
+                                }
                                 Toggle("تفعيل الحزمة",isOn:Binding(get:{ library.state.registry.packs.first(where:{$0.id == pack.id})?.enabled ?? false },set:{ library.store.enable(pack.id,$0) }))
                                 Button("اختيار هذه اللعبة") { library.store.changeSelection(game:pack.manifest.gameId) }
                                 Button("حذف الحزمة",role:.destructive) { library.store.remove(pack.id) }

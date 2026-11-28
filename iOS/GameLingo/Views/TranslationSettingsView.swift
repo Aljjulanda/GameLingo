@@ -76,7 +76,7 @@ struct ContextSettingsView: View {
                 Text("تُحفظ ضمن ملف الإعداد النشط؛ اختر اللعبة من قسم الألعاب قبل تخصيصها.").font(.footnote).foregroundColor(.secondary)
                 Toggle("ذاكرة سياق مؤقتة",isOn:$model.settings.advanced.contextEnabled)
                 if model.settings.advanced.contextEnabled {
-                PreciseNumberControl(title:"عدد الجمل السابقة",value:Binding(get:{ Double(model.settings.advanced.contextCapacity) },set:{ model.settings.advanced.contextCapacity = Int($0) }),range:1...20,defaultValue:5,integer:true)
+                PreciseNumberControl(title:"عدد الجمل السابقة",value:Binding(get:{ Double(model.settings.advanced.contextCapacity) },set:{ model.settings.advanced.contextCapacity = Int($0) }),range:1...10,defaultValue:5,integer:true)
                 Text("المحرك: Argos المحلي السريع. زيادة الذاكرة لا تضمن تحسن الترجمة؛ تؤثر الذاكرة عند مطابقة قاعدة سياق تضيفها أدناه.").font(.footnote).foregroundColor(.secondary)
                 }
                 TextField("أسماء موثوقة إضافية، مفصولة بفواصل",text:Binding(get:{ model.settings.advanced.speakerNames },set:{ model.settings.advanced.speakerNames = String($0.prefix(2000)) }),axis:.vertical)

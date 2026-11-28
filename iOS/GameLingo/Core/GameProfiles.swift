@@ -48,6 +48,17 @@ final class GameProfileStore {
         }
     }
     func profile(_ id: String) -> GameProfile? { profiles.first { $0.id == id } }
+    func adoptCanonical(from alias: String, to canonical: String, title: String) throws {
+        guard UserDataFile.validGame(canonical), let source = profile(alias) else { throw PackFailure.invalid }
+        if profile(canonical) != nil { return }
+        guard profiles.count < 64 else { throw PackFailure.size }
+        let backup = file.deletingLastPathComponent().appendingPathComponent("profiles-before-060.json")
+        if !FileManager.default.fileExists(atPath:backup.path), FileManager.default.fileExists(atPath:file.path) {
+            try UserDataFile.write(UserDataFile.read(file),to:backup)
+        }
+        var value = source; value.id = canonical; value.title = title
+        try commit(profiles+[value]) // Original alias profile remains available.
+    }
     private func commit(_ next: [GameProfile]) throws { try UserDataFile.write(JSONEncoder().encode(next),to:file); profiles = next }
     func ensure(_ id: String, title: String, migration: GameOptions? = nil, packEnabled: Bool = true) throws {
         guard UserDataFile.validGame(id), !title.isEmpty, title.count <= 100, profiles.count < 64 || profile(id) != nil else { throw LingoError.invalid("معرّف أو اسم اللعبة غير صالح") }

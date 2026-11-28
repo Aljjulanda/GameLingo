@@ -13,8 +13,11 @@ final class TVHub {
     var onDiagnostics: (([String]) -> Void)?
     var onListening: ((Bool) -> Void)?
     var onCapabilities: (([String]) -> Void)?
+    var onCapabilityStatus: ((String) -> Void)?
+    var onSpatialAck: (() -> Void)?
     var onRenderSignature: ((String) -> Void)?
     var onDisplayAck: ((String) -> Void)?
+    var onDisplayLatency: ((Double) -> Void)?
     var onListenerFailure: (() -> Void)?
     var onControl: (([String:Any]) -> Void)?
     private let queue = DispatchQueue(label:"dev.gamelingo.tv")
@@ -38,7 +41,8 @@ final class TVHub {
     private var tokenDigest: Data?
     private var showSpeakers = true
     private var speakerColor = "#A6C7D8"
-    private var pendingDisplay = Set<String>()
+    private var pendingDisplay: [String:Int64] = [:]
+    private var pendingSpatial: [UInt64:String] = [:]
     private var bonjourEnabled = true
     private var lastPong = 0.0
     private var previewActive = false
@@ -225,7 +229,7 @@ final class TVHub {
     }
     private func disconnect(_ connection: NWConnection, reason: String? = nil) {
         guard client === connection else { return }
-        client = nil; authenticated = false; outbound.removeAll(); sending = false; pendingDisplay.removeAll()
+        client = nil; authenticated = false; outbound.removeAll(); sending = false; pendingDisplay.removeAll(); pendingSpatial.removeAll()
         heartbeat?.cancel(); heartbeat = nil; connection.cancel()
         diagnostic("connection.closed", reason ?? "التلفزيون غير متصل؛ لا تُعاد الجمل السابقة", show:true)
         // Invalidate pending inference before this queue can authenticate a replacement TV.
@@ -253,14 +257,23 @@ final class TVHub {
                 if !self.authenticated { try self.authenticate(message) }
                 else {
                     switch message["type"] as? String {
+                    case "spatial_ack":
+                        guard message["session"] as? String == self.sequence.session,
+                              let sequence = message["seq"] as? NSNumber,
+                              let id = message["menu_id"] as? String,
+                              self.pendingSpatial[sequence.uint64Value] == id else { break }
+                        self.pendingSpatial.removeValue(forKey:sequence.uint64Value)
+                        DispatchQueue.main.async { self.onSpatialAck?() }
                     case "roi_edit_request", "roi_edit_result":
                         guard message["session"] as? String == self.sequence.session else { throw LingoError.invalid("جلسة التحكم غير صالحة") }
                         DispatchQueue.main.async { self.onControl?(message) }
                     case "subtitle_ack":
-                        if let id = message["id"] as? String, self.pendingDisplay.remove(id) != nil {
+                        if let id = message["id"] as? String, let frame = self.pendingDisplay.removeValue(forKey:id) {
+                            let elapsed = Self.now()-frame
                             let trace = message["render_signature"] as? String
                             DispatchQueue.main.async {
                                 self.onDisplayAck?(id)
+                                if (0...30_000).contains(elapsed) { self.onDisplayLatency?(Double(elapsed)) }
                                 if let trace, SubtitlePresentation.isSafeRenderSignature(trace) { self.onRenderSignature?(trace) }
                             }
                         }
@@ -302,11 +315,11 @@ final class TVHub {
         }
         authenticated = true
         lastPong = ProcessInfo.processInfo.systemUptime
-        let capabilities = (message["features"] as? [String] ?? []).prefix(8).filter { ["document_v1","speaker_v1","display_ack","menu_v1","spatial_v1","roi_edit_v1","persistent_preview_v1"].contains($0) }
-        DispatchQueue.main.async { self.onCapabilities?(capabilities) }
+        let capabilities = TVCapabilities(features:message["features"] as? [String] ?? [],revision:message["capability_revision"] as? Int)
+        DispatchQueue.main.async { self.onCapabilities?(capabilities.features); self.onCapabilityStatus?(capabilities.reason) }
         stage = "connected"
         diagnostic("auth.ok", "اكتملت المصادقة؛ التلفزيون متصل")
-        enqueue(TVProtocol.envelope("connection_status",fields:["state":"connected","session":sequence.session,"time_ms":Self.now(),"capabilities":["subtitle_ack","document_v1","speaker_v1"]]),stamp:false)
+        enqueue(TVProtocol.envelope("connection_status",fields:["state":"connected","session":sequence.session,"time_ms":Self.now(),"capability_revision":TVCapabilities.revision,"capabilities":["subtitle_ack"]+capabilities.features]),stamp:false)
         enqueue(TVProtocol.envelope("settings_sync",fields:["settings":settingsWire]))
         if previewActive { enqueue(TVProtocol.envelope("subtitle_preview_show",fields:["settings":settingsWire])) }
         // Never keep or replay a subtitle across reconnection.
@@ -380,13 +393,20 @@ final class TVHub {
     }
     private func enqueue(_ message: [String:Any], stamp: Bool = true) {
         guard let client else { return }
+        let probe = PipelineProbe.begin(.tv); defer { PipelineProbe.end(probe) }
         do {
-            let data = try TVProtocol.encode(stamp ? sequence.stamp(message) : message)
+            let wire = stamp ? sequence.stamp(message) : message
+            let data = try TVProtocol.encode(wire)
             // A slow TV must not create an unbounded queue or receive stale subtitles.
             guard outbound.count < 8 else { disconnect(client); return }
+            if message["type"] as? String == "menu_snapshot", message["spatial"] as? Bool == true,
+               let id = message["menu_id"] as? String, let sequence = wire["seq"] as? UInt64 {
+                if pendingSpatial.count >= 8, let oldest = pendingSpatial.keys.min() { pendingSpatial.removeValue(forKey:oldest) }
+                pendingSpatial[sequence] = id
+            }
             if ["subtitle_show","subtitle_update"].contains(message["type"] as? String ?? ""), let id = message["id"] as? String {
                 if pendingDisplay.count >= 128 { pendingDisplay.removeAll() }
-                pendingDisplay.insert(id)
+                if pendingDisplay[id] == nil { pendingDisplay[id] = message["frame_ms"] as? Int64 ?? Self.now() }
             }
             outbound.append(data); sendNext()
         } catch { disconnect(client) }

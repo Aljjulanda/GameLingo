@@ -76,7 +76,7 @@ struct DialogueMemory {
     var enabled = true
     mutating func prune(now: TimeInterval) {
         entries.removeAll { now-$0.timestamp > 90 }
-        entries = Array(entries.suffix(max(1,min(20,capacity))))
+        entries = Array(entries.suffix(max(1,min(10,capacity))))
         if !enabled { entries.removeAll() }
     }
     mutating func observe(_ job: DialogueJob, now: TimeInterval) {

@@ -20,7 +20,9 @@ struct FrameSignature {
     }
     private var previous: [UInt8]?
     private var verified: TimeInterval = 0
-    mutating func shouldRecognize(_ buffer: CVPixelBuffer, roi: SourceBox, now: TimeInterval, hasText: Bool) -> Bool {
+    private(set) var pixelsChanged = true
+    mutating func shouldRecognize(_ buffer: CVPixelBuffer, roi: SourceBox, now: TimeInterval, hasText: Bool, fullFrame: Bool = false, maximumInterval: Double? = nil) -> Bool {
+        pixelsChanged = true
         guard CVPixelBufferIsPlanar(buffer), CVPixelBufferGetPlaneCount(buffer) >= 2 else { return true }
         CVPixelBufferLockBaseAddress(buffer,.readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }
@@ -28,7 +30,7 @@ struct FrameSignature {
         let width = CVPixelBufferGetWidthOfPlane(buffer,0), height = CVPixelBufferGetHeightOfPlane(buffer,0)
         let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer,0), bytes = address.assumingMemoryBound(to:UInt8.self)
         guard width > 1, height > 1, roi.isValid else { return true }
-        let columns = 96, rows = 32
+        let columns = fullFrame ? 192 : 96, rows = fullFrame ? 108 : 32
         var samples = [UInt8](repeating:0,count:columns*rows)
         for row in 0..<rows {
             let y = min(height-1,max(0,Int((roi.y+roi.h*Double(row)/Double(rows))*Double(height))))
@@ -45,7 +47,8 @@ struct FrameSignature {
             }
         }
         let changed = previous.map { old in zip(old,edges).filter { pair in pair.0 != pair.1 }.count > 3 } ?? true
-        let periodic = now-verified >= (hasText ? 0.65 : 1.2)
+        pixelsChanged = changed
+        let periodic = now-verified >= (maximumInterval ?? (hasText ? 0.65 : 1.2))
         if changed || periodic { previous = edges; verified = now; return true }
         return false
     }

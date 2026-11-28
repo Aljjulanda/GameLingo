@@ -25,6 +25,7 @@ struct GameProfilesView: View {
                 }
             }
             Section("ترجمة القوائم · مستقلة عن الحوار") {
+                Text(model.tvCapabilityStatus).font(.footnote)
                 Toggle("تفعيل القوائم المسجلة",isOn:$model.gameOptions.menusEnabled)
                 if model.tvConnected && !model.tvMenus { Text("حدّث GameLingo TV لعرض القوائم بمحاذاة الأصل.").font(.footnote) }
                 NavigationLink("تسجيل قائمة من إطار اللعبة") { GameFrameEditorView(menuSetup:true) }

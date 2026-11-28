@@ -3,7 +3,7 @@ import Foundation
 /// Actual on-device, serial, bounded idle work using the installed free engine.
 /// No computer/server is needed and the worker never trains model weights.
 final class ImprovementWorker {
-    private let queue = DispatchQueue(label:"dev.gamelingo.improvement",qos:.utility)
+    private let queue = DispatchQueue(label:"dev.gamelingo.improvement",qos:.utility,autoreleaseFrequency:.workItem)
     private let lock = NSLock()
     private var generation = UUID()
     private var consent = false
@@ -11,26 +11,40 @@ final class ImprovementWorker {
     private var busy = false
     private var memoryVersion = 0
     private var queued = 0
+    private var flushScheduled = false
     var onUpdate: ((String,ImprovedMemorySnapshot) -> Void)?
     init() {
         queue.async { [self] in
             do {
                 let root = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LocalImprovement",isDirectory:true)
-                store = try ImprovementMemoryStore(root:root); report("التحسين المحلي متوقف؛ لا جمع دون موافقة")
+                store = try ImprovementMemoryStore(root:root); report("Local collection starts automatically with translation; no model training")
             } catch { report("تعذر فتح ذاكرة التحسين؛ حُفظ الأصل دون تغيير") }
         }
     }
-    func setConsent(_ value: Bool) { queue.async { self.consent = value; self.report(value ? "الجمع المحلي مفعّل · نصوص فقط · 200 مثال / 7 أيام" : "توقف الجمع والمعالجة؛ الذاكرة المعتمدة باقية") }; if !value { cancel() } }
+    func setConsent(_ value: Bool) { queue.async {
+        self.consent = value
+        if !value { try? self.store?.flush() }
+        self.report(value ? "Automatic local collection · no model training" : "Collection stopped; approved memory retained")
+    }; if !value { cancel() } }
     func observe(_ example: ImprovementExample) {
         // Bound ingress before dispatching, including while disk writes are slow.
         lock.lock(); guard queued < 16 else { lock.unlock(); return }; queued += 1; lock.unlock()
         queue.async { [self] in
             defer { lock.lock(); queued -= 1; lock.unlock() }
             guard consent, let store else { return }
-            // Two real OCR observations suffice; do not rewrite a file every frame.
-            if let old = store.raw.first(where:{$0.game == example.game && PackLookupKey.normalized($0.source) == PackLookupKey.normalized(example.source) && $0.context == example.context}), old.observations >= 3, old.trustedTarget != nil { return }
+            let probe = PipelineProbe.begin(.learning); defer { PipelineProbe.end(probe) }
+            // Three real observations plus independent authority are required.
+            if let old = store.raw.first(where:{$0.observationKey == example.observationKey}), old.observations >= 3, old.trustedTarget != nil,
+               example.authority == nil || example.authority == old.authority { return }
             do {
-                try store.observe(example,consent:consent)
+                try store.observe(example,consent:consent,persist:false)
+                if !flushScheduled {
+                    flushScheduled = true
+                    queue.asyncAfter(deadline:.now()+5) { [weak self] in
+                        guard let self else { return }; self.flushScheduled = false
+                        do { try self.store?.flush() } catch { self.report("Local collection write failed") }
+                    }
+                }
                 let count = try store.approveAutomatic()
                 if count > 0 { report("تعلم تلقائي محلي · مرجع مستقل معتمد؛ دون تدريب النموذج") }
             } catch { report("تعذر حفظ المثال المحلي؛ لم يُستخدم لتحسين الترجمة") }
@@ -39,7 +53,7 @@ final class ImprovementWorker {
     func cancel() { lock.lock(); generation = UUID(); lock.unlock() }
     private func accepts(_ id: UUID) -> Bool { lock.lock();defer{lock.unlock()};return generation == id }
     private func report(_ status: String) {
-        memoryVersion += 1; let snapshot = ImprovedMemorySnapshot(entries:store?.approved ?? [],version:memoryVersion)
+        memoryVersion += 1; let snapshot = ImprovedMemorySnapshot(entries:store?.approved ?? [],version:memoryVersion,corrections:store?.corrections ?? [])
         DispatchQueue.main.async { self.onUpdate?(status,snapshot) }
     }
     func run(translator: OfflineTranslator) {
@@ -63,7 +77,9 @@ final class ImprovementWorker {
                 guard self.accepts(id), self.consent else { self.busy = false;return }
                 var count = accepted
                 do {
-                    if case .success(let candidate) = result, try self.store?.record(example,candidate:candidate) == true { count += 1 }
+                    // Generated semantic equivalents are not independently
+                    // verifiable. Store the trusted reference itself instead.
+                    if case .success = result, let reference = example.trustedTarget, try self.store?.record(example,candidate:reference) == true { count += 1 }
                 } catch { self.busy = false;self.report("فشل حفظ نتيجة الدورة؛ لم تُغير التصحيحات أو النموذج");return }
                 self.process(work,index:index+1,accepted:count,id:id,translator:translator)
             }

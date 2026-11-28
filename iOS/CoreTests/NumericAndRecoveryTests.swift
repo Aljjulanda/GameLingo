@@ -16,7 +16,7 @@ final class NumericAndRecoveryTests: XCTestCase {
     }
     func testPartialAdvancedSettingsMigrateAndValidate() throws {
         let value = try JSONDecoder().decode(AdvancedSettings.self,from:Data(#"{"contextCapacity":99,"speakerColor":"invalid"}"#.utf8))
-        XCTAssertEqual(value.contextCapacity,20); XCTAssertEqual(value.movementStep,5)
+        XCTAssertEqual(value.contextCapacity,10); XCTAssertEqual(value.movementStep,5)
         XCTAssertFalse(value.backgroundAudio); XCTAssertEqual(value.speakerColor,"#A6C7D8")
     }
     func testManualStopSurvivesRelaunchAndRecoveryDoesNotChangeIntent() throws {

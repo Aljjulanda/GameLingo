@@ -34,14 +34,17 @@ struct DiagnosticControl: ControlWidget {
 }
 struct TranslationControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        // Rendering does not depend on a provider, App Group, or optional value.
-        // The containing app resolves start/stop from its actual session state.
-        StaticControlConfiguration(kind:SessionControlStore.kind) {
-            ControlWidgetButton(action:ToggleTranslationIntent()) {
-                Label("GameLingo",systemImage:"gamecontroller.fill")
+        StaticControlConfiguration(kind:SessionControlStore.kind,provider:SessionValueProvider()) { snapshot in
+            ControlWidgetToggle("GameLingo",isOn:snapshot.isEnabled(),action:SetTranslationIntent()) { _ in
+                Label(snapshot.enabledValue() == nil ? "Open GameLingo to refresh" : snapshot.phase.rawValue.capitalized,systemImage:"gamecontroller.fill")
             }
         }
         .displayName("GameLingo")
         .description("بدء أو إيقاف ترجمة اللعبة باستخدام إعداداتك المحفوظة")
     }
+}
+
+struct SessionValueProvider: ControlValueProvider {
+    var previewValue: SessionControlSnapshot { SessionControlSnapshot(phase:.stopped,updated:Date()) }
+    func currentValue() async throws -> SessionControlSnapshot { SessionControlStore.snapshot() }
 }

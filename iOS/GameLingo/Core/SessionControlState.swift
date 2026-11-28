@@ -1,8 +1,8 @@
 import Foundation
 
 /// Persist actual connection state with a short lease, never an independent toggle.
-struct SessionControlSnapshot: Codable {
-    enum Phase: String, Codable { case stopped, starting, active, recovering, suspended }
+struct SessionControlSnapshot: Codable, Sendable {
+    enum Phase: String, Codable, Sendable { case stopped, starting, active, recovering, suspended }
     var phase: Phase
     var updated: Date
     func isActive(now: Date = Date()) -> Bool { phase == .active && (0...12).contains(now.timeIntervalSince(updated)) }
@@ -17,6 +17,13 @@ struct SessionControlSnapshot: Codable {
 enum SessionControlStore {
     static let group = "group.dev.gamelingo.ios"
     static let kind = "dev.gamelingo.ios.translation"
+    static var sharedStorageAvailable: Bool {
+        #if os(iOS)
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:group) != nil
+        #else
+        return UserDefaults(suiteName:group) != nil
+        #endif
+    }
     private static var defaults: UserDefaults { UserDefaults(suiteName:group) ?? .standard }
     static func snapshot() -> SessionControlSnapshot {
         let d = defaults; d.synchronize()

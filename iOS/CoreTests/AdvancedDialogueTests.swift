@@ -59,9 +59,9 @@ final class AdvancedDialogueTests: XCTestCase {
         for capacity in [1,5,10,20] {
             var memory = DialogueMemory(); memory.capacity = capacity
             for index in 0..<30 { memory.observe(job("\(index)"),now:Double(index)) }
-            XCTAssertEqual(memory.entries.count,capacity)
+            XCTAssertEqual(memory.entries.count,min(10,capacity))
             memory.observe(job("29","Wait here!",correction:true),now:30)
-            XCTAssertEqual(memory.entries.count,capacity)
+            XCTAssertEqual(memory.entries.count,min(10,capacity))
             memory.prune(now:200); XCTAssertTrue(memory.entries.isEmpty)
             memory.enabled = false; memory.observe(job(),now:201); XCTAssertTrue(memory.entries.isEmpty)
         }

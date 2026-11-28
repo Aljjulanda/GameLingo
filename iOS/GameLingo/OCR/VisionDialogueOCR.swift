@@ -12,6 +12,7 @@ final class VisionDialogueOCR {
     private static let simulatorRequests = NSLock()
 #endif
     private func perform(_ handler: VNImageRequestHandler, requests: [VNRequest]) throws {
+        let probe = PipelineProbe.begin(.vision); defer { PipelineProbe.end(probe) }
 #if targetEnvironment(simulator)
         Self.simulatorRequests.lock(); defer { Self.simulatorRequests.unlock() }
 #endif
@@ -30,7 +31,9 @@ final class VisionDialogueOCR {
     var quality = QualitySettings()
     var strictRegion = false
     private let imageContext: CIContext
+    private let softwareImageContext: Bool
     init(softwareImageContext: Bool = false) {
+        self.softwareImageContext = softwareImageContext
 #if targetEnvironment(simulator)
         imageContext = CIContext(options:[.cacheIntermediates:false,.useSoftwareRenderer:true])
         request.usesCPUOnly = true
@@ -51,6 +54,20 @@ final class VisionDialogueOCR {
         guard roi.isValid else { return [] }
         return try menuLines(image:cropped(buffer,roi:roi),coordinateRegion:roi)
     }
+    /// Automatic discovery uses the existing full pixel buffer, without an
+    /// intermediate RGB image, copy, mask or reduced OCR region.
+    func fullFrameMenuLines(_ buffer: CVPixelBuffer) throws -> [OCRLine] {
+        let full = SourceBox(x:0,y:0,w:1,h:1)
+        #if targetEnvironment(simulator)
+        // Preserve the tested simulator workaround for its shared Metal service.
+        return try menuLines(buffer,roi:full)
+        #else
+        if softwareImageContext { return try menuLines(buffer,roi:full) }
+        let request = menuRequest()
+        try perform(VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up,options:[:]),requests:[request])
+        return menuReadings(request,roi:full)
+        #endif
+    }
     func menuLines(_ buffer: CVPixelBuffer, regions: [SourceBox]) throws -> [OCRLine] {
         guard !regions.isEmpty, regions.count <= 32, regions.allSatisfy(\.isValid) else { return [] }
         let image = CIImage(cvPixelBuffer:buffer), extent = image.extent
@@ -65,12 +82,19 @@ final class VisionDialogueOCR {
         let lines = try menuLines(image:cg,coordinateRegion:SourceBox(x:0,y:0,w:1,h:1))
         return lines.filter { line in regions.contains{$0.contains(line.box,tolerance:0.002)} }
     }
-    private func menuLines(image: CGImage, coordinateRegion roi: SourceBox) throws -> [OCRLine] {
+    private func menuRequest() -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = ["en-US"]; request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false; request.minimumTextHeight = 0.008
         request.usesCPUOnly = self.request.usesCPUOnly
+        return request
+    }
+    private func menuLines(image: CGImage, coordinateRegion roi: SourceBox) throws -> [OCRLine] {
+        let request = menuRequest()
         try perform(VNImageRequestHandler(cgImage:image,orientation:.up,options:[:]),requests:[request])
+        return menuReadings(request,roi:roi)
+    }
+    private func menuReadings(_ request: VNRecognizeTextRequest, roi: SourceBox) -> [OCRLine] {
         return Array((request.results ?? []).compactMap { observation -> OCRLine? in
             guard let candidate = observation.topCandidates(1).first, candidate.confidence >= 0.7 else { return nil }
             let box = project(observation.boundingBox,roi:roi)

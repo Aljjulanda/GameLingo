@@ -151,7 +151,7 @@ struct PerformanceView: View {
                 Section("النظام") {
                     metric("CPU · 100% تعني نواة واحدة",model.cpuPercent,suffix:"%")
                     metric("ذاكرة العملية RSS",model.residentMegabytes,suffix:"MB")
-                    if let used = model.batteryUsed { metric("انخفاض نسبة البطارية منذ البدء",used,suffix:"%") }
+                    if let used = model.batteryUsed { metric("Battery change (− drain / + charge)",used,suffix:"pp") }
                     Text(model.audioStatus).font(.footnote)
                     ShareLink(item:model.performanceSnapshot) { Label("مشاركة قياسات الجلسة",systemImage:"square.and.arrow.up") }
                     LabeledContent("الشبكة",value:model.networkStatus)

@@ -45,6 +45,7 @@ struct TranslationDecision {
     var engineInput: String? = nil
     var rawOutput: String? = nil
     var punctuationUnbalanced = false
+    var ocrReference: String? = nil
     var withoutEngineTrace: Self { var copy = self; copy.engineInput = nil; copy.rawOutput = nil; return copy }
 }
 struct PackLookupOutcome {
@@ -53,6 +54,7 @@ struct PackLookupOutcome {
     var fallback: TranslationFallback?
     var game: String?
     var pack: String?
+    var ocrReference: String? = nil
 }
 /// RAM-only content-free identity. Never contains English or Arabic dialogue.
 struct PublishedTranslation: Codable {
@@ -66,6 +68,7 @@ struct HybridMetrics {
     // Retain legacy attempt counters for comparison; none is the denominator Y.
     var dialogueEvents = 0, lookups = 0, matches = 0, fallbacks = 0, ambiguous = 0
     var argos = 0, exact = 0, normalized = 0, punctuationless = 0, approximate = 0
+    var actualArgosInferences = 0
     var ocrTolerant = 0, contextResolved = 0, misses = 0
     var lookupTotal = 0.0
     var samples = LatencySamples()
@@ -110,7 +113,7 @@ struct HybridMetrics {
     }
     var summary: String {
         let identity = lastEvent.map { "last id=\($0.eventID) game=\($0.game ?? "general") pack=\($0.pack ?? "none") origin=\($0.origin.rawValue) basis=\($0.basis?.rawValue ?? "none")" } ?? "last event=none"
-        return "Attempts: \(lookups); matches: \(matches); exact/normalized/punctuation/OCR/fuzzy/context: \(exact)/\(normalized)/\(punctuationless)/\(ocrTolerant)/\(approximate)/\(contextResolved); ambiguous/misses: \(ambiguous)/\(misses); learned attempts/published: \(attemptOrigins[.learningMemory,default:0])/\(origins[.learningMemory,default:0]); Argos requests: \(argos); published unique IDs Y: \(published); published pack X: \(publishedPack); saturated: \(saturated); lookup avg/p95 ms: \(NumericInput.format(average))/\(NumericInput.format(samples.p95)); \(identity)"
+        return "Attempts: \(lookups); matches: \(matches); exact/normalized/punctuation/OCR/fuzzy/context: \(exact)/\(normalized)/\(punctuationless)/\(ocrTolerant)/\(approximate)/\(contextResolved); ambiguous/misses: \(ambiguous)/\(misses); learned attempts/published: \(attemptOrigins[.learningMemory,default:0])/\(origins[.learningMemory,default:0]); Legacy translation requests (includes cache/commands): \(argos); native Argos calls: \(actualArgosInferences); published unique IDs Y: \(published); published pack X: \(publishedPack); saturated: \(saturated); lookup avg/p95 ms: \(NumericInput.format(average))/\(NumericInput.format(samples.p95)); \(identity)"
     }
 }
 

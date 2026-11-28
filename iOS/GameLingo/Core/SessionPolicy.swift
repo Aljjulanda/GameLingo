@@ -47,7 +47,7 @@ struct AdvancedSettings: Codable, Equatable {
         validate()
     }
     mutating func validate() {
-        contextCapacity = max(1,min(20,contextCapacity))
+        contextCapacity = max(1,min(10,contextCapacity))
         movementStep = movementStep.isFinite ? max(1,min(1000,movementStep.rounded())) : 5
         speakerNames = String(speakerNames.prefix(2000)); terminology = String(terminology.prefix(8000))
         if speakerColor.range(of:"^#[0-9A-Fa-f]{6}$",options:.regularExpression) == nil { speakerColor = "#A6C7D8" }

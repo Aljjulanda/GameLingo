@@ -11,6 +11,18 @@ import AVFAudio
 @testable import GameLingo
 
 final class AppleIntegrationTests: XCTestCase {
+    func testFullFrameChangeGateObservesSmallTextAndHasAMaximumInterval() throws {
+        let original = try visionFixture { _ in ("Audio" as NSString).draw(at:CGPoint(x:140,y:240),withAttributes:[.font:UIFont.systemFont(ofSize:32),.foregroundColor:UIColor.white]) }
+        let changed = try visionFixture { _ in ("Subtitles" as NSString).draw(at:CGPoint(x:140,y:240),withAttributes:[.font:UIFont.systemFont(ofSize:32),.foregroundColor:UIColor.white]) }
+        var signature = FrameSignature(); let full = SourceBox(x:0,y:0,w:1,h:1)
+        XCTAssertTrue(try VisionDialogueOCR().fullFrameMenuLines(original).contains { $0.text == "Audio" })
+        XCTAssertTrue(signature.shouldRecognize(original,roi:full,now:1,hasText:true,fullFrame:true,maximumInterval:1.5))
+        XCTAssertFalse(signature.shouldRecognize(original,roi:full,now:1.2,hasText:true,fullFrame:true,maximumInterval:1.5))
+        XCTAssertTrue(signature.shouldRecognize(changed,roi:full,now:1.3,hasText:true,fullFrame:true,maximumInterval:1.5))
+        XCTAssertTrue(signature.pixelsChanged)
+        XCTAssertTrue(signature.shouldRecognize(changed,roi:full,now:3,hasText:true,fullFrame:true,maximumInterval:1.5))
+        XCTAssertFalse(signature.pixelsChanged)
+    }
     private func stopAndDrain(_ pipeline: FramePipeline) {
         let stopped = expectation(description:"Stopped pipeline drained its OCR queue")
         pipeline.stop(completion:{ stopped.fulfill() })
@@ -670,12 +682,26 @@ final class AppleIntegrationTests: XCTestCase {
             @unknown default: throw LingoError.invalid("Unexpected message")
             }
         }
-        try await socket.send(.string(String(data:TVProtocol.encode(TVProtocol.envelope("pair",fields:["pin":pin])),encoding:.utf8)!))
+        try await socket.send(.string(String(data:TVProtocol.encode(TVProtocol.envelope("pair",fields:["pin":pin,"features":TVCapabilities.supported,"capability_revision":1])),encoding:.utf8)!))
         let paired = try await receive(socket)
         let token = try XCTUnwrap(paired["token"] as? String)
         XCTAssertEqual(paired["type"] as? String,"paired")
         let connected = try await receive(socket); XCTAssertEqual(connected["type"] as? String,"connection_status")
         let settings = try await receive(socket); XCTAssertEqual(settings["type"] as? String,"settings_sync")
+        XCTAssertTrue((connected["capabilities"] as? [String] ?? []).contains("source_lifetime_v1"))
+        let spatialAccepted = expectation(description:"Correlated spatial acknowledgement over real loopback WSS")
+        hub.onSpatialAck = { spatialAccepted.fulfill() }
+        let row = OCRLine(text:"Audio",box:SourceBox(x:0.1,y:0.2,w:0.2,h:0.04))
+        let element = SpatialElement(source:row.text,normalized:SpatialRecognition.key(row.text),translated:"الصوت",box:row.box,scale:row.box.h,dynamic:false,origin:"command",confidence:1)
+        let screen = SpatialScreen(game:"fixture",gameVersion:"1",id:"fixture",fingerprint:"fixture",category:.settings,visualHash:"",elements:[element],observed:1)
+        hub.publish(try XCTUnwrap(SpatialPresentation.snapshot(screen,rows:[row],aspect:16.0/9)))
+        let spatial = try await receive(socket)
+        XCTAssertEqual(spatial["type"] as? String,"menu_snapshot")
+        let decodedItems = try JSONDecoder().decode([MenuOverlayItem].self,from:JSONSerialization.data(withJSONObject:try XCTUnwrap(spatial["items"])))
+        XCTAssertEqual(decodedItems.first?.translated,"الصوت")
+        try await socket.send(.string(String(data:TVProtocol.encode(TVProtocol.envelope("spatial_ack",fields:["session":try XCTUnwrap(spatial["session"]),"seq":try XCTUnwrap(spatial["seq"]),"menu_id":try XCTUnwrap(spatial["menu_id"])])),encoding:.utf8)!))
+        await fulfillment(of:[spatialAccepted],timeout:5)
+        hub.onSpatialAck = nil
         let job = DialogueJob(id:"fixture-event",text:"Follow me",generation:1,correction:false,box:.dialogue,frameMilliseconds:TVHub.now())
         hub.publish(TVProtocol.subtitle(job,arabic:"اتبعني",now:TVHub.now()))
         let subtitle = try await receive(socket); XCTAssertEqual(subtitle["id"] as? String,job.id)

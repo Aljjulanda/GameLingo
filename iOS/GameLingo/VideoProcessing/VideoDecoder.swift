@@ -18,7 +18,7 @@ final class VideoDecoder: @unchecked Sendable {
     }
 
     private let codec: CMVideoCodecType
-    private let decodeQueue = DispatchQueue(label: "com.mb14ck22.tpplay.video-decode", qos: .userInteractive)
+    private let decodeQueue = DispatchQueue(label: "com.mb14ck22.tpplay.video-decode", qos: .userInteractive, autoreleaseFrequency:.workItem)
     private let diagnosticLock = NSLock()
     private var didLogDecodedFrame = false
     private var diagnosticInputFrames: UInt64 = 0
@@ -109,6 +109,7 @@ final class VideoDecoder: @unchecked Sendable {
     }
 
     private func decodeNow(_ annexB: Data) -> Bool {
+        let probe = PipelineProbe.begin(.decode); defer { PipelineProbe.end(probe) }
         diagnosticLock.lock()
         let mustReset = recoveryRequested
         diagnosticLock.unlock()

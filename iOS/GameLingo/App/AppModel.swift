@@ -52,6 +52,8 @@ final class AppModel: ObservableObject {
     @Published var tvMenus = false
     @Published var tvSpatial = false
     @Published var tvSourceLifetime = false
+    @Published private(set) var tvCapabilityStatus = "TV disconnected; capabilities not negotiated."
+    @Published private(set) var spatialAcknowledgements = 0
     @Published var tvRegionEditing = false
     @Published var tvPersistentPreview = false
     @Published var readingActive = false
@@ -254,6 +256,14 @@ final class AppModel: ObservableObject {
         } catch { applyingProfile = false; errorMessage = error.localizedDescription }
     }
     func selectGame(_ id: String) { if running { stop(reason:"توقفت الجلسة لتبديل اللعبة") }; packLibrary.store.changeSelection(game:id == "general" ? nil : id) }
+    func linkPackToCurrentGame(_ pack: InstalledGamePack) {
+        guard !running, currentGame != "general", currentGame != pack.manifest.gameId, let profileStore else { return }
+        do {
+            try profileStore.adoptCanonical(from:currentGame,to:pack.manifest.gameId,title:pack.manifest.gameTitle)
+            gameProfiles = profileStore.profiles
+            packLibrary.store.linkAlias(currentGame,to:pack.manifest.gameId)
+        } catch { errorMessage = "Cannot link game profiles; originals retained." }
+    }
     func addGame(title: String) {
         do { let id = "game-"+UUID().uuidString.lowercased(); try profileStore?.ensure(id,title:title); gameProfiles = profileStore?.profiles ?? []; selectGame(id) }
         catch { errorMessage = error.localizedDescription }
@@ -289,26 +299,37 @@ final class AppModel: ObservableObject {
     private var resources = ResourceMonitor()
     private var memoryCheckpoints: [String:UInt64] = [:]
     private var peakResident: UInt64 = 0
+    private var measurement = RuntimeMeasurement()
+    private var displayLatency = LatencySamples()
     private var startAfterModelLoad = false
     private var lastStartFailure: String?
     private var pressureObserver: NSObjectProtocol?
     @Published private(set) var spatialMetrics = SpatialMetrics()
+    private var lastControlPhase: SessionControlSnapshot.Phase?
+    private var lastControlWrite = 0.0
     private func syncControl() {
         let phase: SessionControlSnapshot.Phase = startAfterModelLoad ? .starting : !policy.wanted ? .stopped : !pipelineActive ? .suspended : streamConnected ? .active : .recovering
-        let changed = SessionControlStore.snapshot().phase != phase
-        SessionControlStore.save(phase)
+        let changed = lastControlPhase != phase
+        let now = ProcessInfo.processInfo.systemUptime
+        if changed || now-lastControlWrite >= 4 {
+            SessionControlStore.save(phase); lastControlPhase = phase; lastControlWrite = now
+        }
         feedback.observe(phase,detail:sessionStatus)
         if changed, #available(iOS 18.0, *) { ControlCenter.shared.reloadControls(ofKind:SessionControlStore.kind) }
     }
     func toggleTranslationFromControl() throws {
         try setTranslationFromControl(!(running || startAfterModelLoad))
     }
+    var controlEnabled: Bool { running || startAfterModelLoad }
+    var controlSessionExecuting: Bool { running && pipelineActive }
+    var controlStartNeedsForeground: Bool { UIApplication.shared.applicationState != .active && consoles.contains(where:{$0.id == settings.selectedConsoleID}) && translator.installed }
     private func reportStartFailure(_ message: String) {
         lastStartFailure = message
         feedback.failure(message)
     }
     func setTranslationFromControl(_ enabled: Bool) throws {
         if !enabled { stop(reason:"أُوقفت من مركز التحكم"); return }
+        if startAfterModelLoad || (running && pipelineActive) { syncControl(); return }
         policy.foreground = UIApplication.shared.applicationState != .background
         pipeline.setBackground(!policy.foreground)
         // Restored intent alone does not activate the native console lifecycle.
@@ -330,7 +351,6 @@ final class AppModel: ObservableObject {
             throw TranslationControlError(message:message)
         }
     }
-    private var initialBattery: Float = -1
     private var sessionLog = SessionDiagnostics()
     private var lastSystemSample = 0.0
     private var sessionStartedUptime = 0.0
@@ -351,7 +371,12 @@ final class AppModel: ObservableObject {
             "Duplicate OCR suppressed: \(metrics.duplicatesSuppressed)", "OCR corrections merged: \(metrics.correctionsMerged)",
             "Speaker readings detected: \(metrics.speakersDetected)", "Speaker readings uncertain: \(metrics.speakersUncertain)",
             "Confirmed labels hidden: \(metrics.speakerHidden)", metrics.nameConfidence,
-            "Battery percentage change: \(batteryUsed.map(NumericInput.format) ?? "unavailable")",
+            "Battery end-start percentage points (negative=drain): \(batteryUsed.map(NumericInput.format) ?? "unavailable")",
+            measurement.summary, tvCapabilityStatus, PipelineProbe.summary,
+            "Frame-to-TV first-render ACK round trip p95 ms (includes return network transit): \(displayLatency.p95); samples: \(displayLatency.values.count)",
+            "Spatial receiver-accepted snapshots (not proof of pixels drawn): \(spatialAcknowledgements)",
+            "Learned OCR correction attempts/publications: \(metrics.ocrMemoryAttempts)/\(metrics.ocrMemoryPublications)",
+            "Control App Group container available: \(SessionControlStore.sharedStorageAvailable)",
             "Smart Reading: \(NumericInput.format(metrics.documentMilliseconds)) ms, sampled extra RSS \(NumericInput.format(metrics.documentExtraMegabytes)) MB",
             "Punctuation stages (logical order, no dialogue): \(metrics.punctuationTrace)",
             "TV actual-render signature: \(tvRenderSignature)", spatialMetrics.summary,
@@ -422,6 +447,7 @@ final class AppModel: ObservableObject {
         }
         packLibrary.onNamesChanged = { [weak self] names in
             guard let self else { return }
+            self.pipeline.configureGameAliases(self.packLibrary.state.registry.aliasMap)
             self.activateProfile(self.packLibrary.state.registry.selectedGame)
             self.namesLibrary.select(self.packLibrary.state.registry.selectedGame)
             self.correctionsLibrary.select(self.packLibrary.state.registry.selectedGame)
@@ -518,9 +544,12 @@ final class AppModel: ObservableObject {
         hub.onListenerFailure = { [weak self] in self?.hubStarting = false; self?.scheduleRecovery() }
         let processor = self.pipeline
         hub.onDisconnected = { [weak self] in
-            DispatchQueue.main.async { self?.tvConnected = false; self?.tvDocuments = false; self?.tvSpeakers = false; self?.tvMenus = false; self?.tvSpatial = false; self?.tvSourceLifetime = false; self?.regionTicket = nil; self?.regionGame = nil }
+            DispatchQueue.main.async { self?.tvConnected = false; self?.tvCapabilityStatus = "TV disconnected; capabilities not negotiated."; self?.tvDocuments = false; self?.tvSpeakers = false; self?.tvMenus = false; self?.tvSpatial = false; self?.tvSourceLifetime = false; self?.regionTicket = nil; self?.regionGame = nil }
         }
         hub.onConnected = { [weak self] in self?.tvConnected = true }
+        hub.onCapabilityStatus = { [weak self] in self?.tvCapabilityStatus = $0 }
+        hub.onSpatialAck = { [weak self] in self?.spatialAcknowledgements += 1 }
+        hub.onDisplayLatency = { [weak self] in self?.displayLatency.record($0) }
         hub.onCapabilities = { [weak self] in
             self?.tvDocuments = $0.contains("document_v1"); self?.tvSpeakers = $0.contains("speaker_v1")
             self?.tvSpatial = $0.contains("spatial_v1"); self?.tvMenus = $0.contains("menu_v1"); self?.tvRegionEditing = $0.contains("roi_edit_v1"); self?.tvPersistentPreview = $0.contains("persistent_preview_v1")
@@ -584,17 +613,16 @@ final class AppModel: ObservableObject {
         localSubtitles.expire(now:ProcessInfo.processInfo.systemUptime)
         packLibrary.refreshMetrics()
         let now = ProcessInfo.processInfo.systemUptime
+        if running && measurement.started == nil { measurement.start(now:now) }
         if policy.wanted && lastSystemSample > 0 && now-lastSystemSample > 8 { recordSession("execution.callback_gap","Main callback gap=\(Int(now-lastSystemSample))s; OS suspension is not confirmed") }
         lastSystemSample = now; remote.sampleHealth()
         let usage = resources.sample(); cpuPercent = usage.cpu; residentMegabytes = Double(usage.residentBytes)/1048576
-        peakResident = max(peakResident,usage.residentBytes)
+        if running { peakResident = max(peakResident,usage.residentBytes) }
         memoryCheckpoints[running ? "session.steady_latest" : "session.idle_latest"] = usage.residentBytes
         let battery = UIDevice.current.batteryLevel
-        if running && battery >= 0 {
-            if initialBattery < 0 { initialBattery = battery }
-            batteryUsed = max(0,Double(initialBattery-battery)*100)
-        }
         thermal = ProcessInfo.processInfo.thermalState
+        measurement.sample(now:now,active:running,rss:usage.residentBytes,cpu:usage.cpu,battery:Double(battery),charge:UIDevice.current.batteryState.rawValue,thermal:thermal.rawValue,processing:streamConnected && pipelineActive)
+        batteryUsed = measurement.batteryDelta
         availableMemory = UInt64(os_proc_available_memory())
         pipeline.configure(mode:settings.mode,thermal:thermal.rawValue,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
         if thermal == .critical && running { stop(reason:"أُوقفت الجلسة بسبب الحرارة"); errorMessage = "أُوقفت الجلسة بسبب الحالة الحرارية الحرجة" }
@@ -641,17 +669,19 @@ final class AppModel: ObservableObject {
         do {
             improvementWorker.cancel(); translator.cancel()
             learningConsent = true
-            pipeline.configureSpatial(game:currentGame,version:packLibrary.store.outputKey)
+            pipeline.configureSpatial(game:currentGame,version:packLibrary.store.spatialVersion)
             memoryCheckpoints["session.before_start"] = ResourceMonitor.residentBytes()
             outputFence.invalidate()
             configureMenuOptions()
             packLibrary.store.resetMetrics()
             policy.start(); policy.experimentalAudio = settings.advanced.backgroundAudio
-            SessionIntentStore.save(true); initialBattery = -1; batteryUsed = nil; UIDevice.current.isBatteryMonitoringEnabled = true
+            SessionIntentStore.save(true); batteryUsed = nil; UIDevice.current.isBatteryMonitoringEnabled = true
             displayedIDs.removeAll(); backgroundDeliveries = 0
             remoteMetrics = RemoteMetrics(); audioInterruptions = 0; networkInterruptions = 0
             sessionLog = SessionDiagnostics(); sessionDiagnostics = []; sessionStarted = Date(); lastSystemSample = ProcessInfo.processInfo.systemUptime
             sessionStartedUptime = lastSystemSample
+            measurement.start(now:lastSystemSample); peakResident = 0; spatialAcknowledgements = 0; displayLatency = LatencySamples(); PipelineProbe.reset()
+            measurement.sample(now:lastSystemSample,active:true,rss:ResourceMonitor.residentBytes(),cpu:0,battery:Double(UIDevice.current.batteryLevel),charge:UIDevice.current.batteryState.rawValue,thermal:ProcessInfo.processInfo.thermalState.rawValue,processing:false)
             recordSession("session.start","Counters reset for this user-started session")
             sessionStatus = "جارٍ بدء الجلسة"; recoveryAttempts = 0
             if policy.experimentalAudio { audio.start() }
@@ -668,6 +698,10 @@ final class AppModel: ObservableObject {
         } catch { policy.stop(); endExecutionGrace(); SessionIntentStore.save(false); audio.stop(); syncControl(); reportStartFailure(error.localizedDescription) }
     }
     func stop(reason: String = "أوقفها المستخدم") {
+        if running {
+            measurement.sample(now:ProcessInfo.processInfo.systemUptime,active:true,rss:ResourceMonitor.residentBytes(),cpu:cpuPercent,battery:Double(UIDevice.current.batteryLevel),charge:UIDevice.current.batteryState.rawValue,thermal:ProcessInfo.processInfo.thermalState.rawValue,processing:streamConnected && pipelineActive)
+            batteryUsed = measurement.batteryDelta; measurement.stop(now:ProcessInfo.processInfo.systemUptime)
+        }
         startAfterModelLoad = false; modelRequest = UUID(); modelBusy = false
         menuSuggestionToken = UUID(); menuSuggestionVisible = false
         outputFence.invalidate(); hub.publish(TVProtocol.envelope("subtitle_clear")); hub.publish(TVProtocol.envelope("menu_clear"))

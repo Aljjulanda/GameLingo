@@ -15,3 +15,5 @@
 ## iPhone target
 
 The native iPhone implementation lives in [iOS](iOS/README.md), alongside the existing Windows and Android TV applications. Start with its architecture, build-status and real-device verification notes. No unsigned IPA or Apple-device verification is claimed until an actual macOS build and acceptance run succeed.
+
+iPhone and TV 0.6.0 (16) implementation and pending validation are documented in [the 0.6.0 report](validation/0.6.0-REPORT.md). This does not change the Windows release.

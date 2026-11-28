@@ -4,9 +4,10 @@ import CoreVideo
 /// Full-screen UI discovery has its own OCR, cadence, storage and generations.
 /// It never supplies text to dialogue context/learning and retains at most one frame.
 final class SpatialUIPipeline {
-    private let queue = DispatchQueue(label:"dev.gamelingo.spatial",qos:.utility)
+    private let queue = DispatchQueue(label:"dev.gamelingo.spatial",qos:.utility,autoreleaseFrequency:.workItem)
     private let lock = NSLock()
     private var accepting = false, offered = false, enabled = true
+    private var session = UUID()
     private var lastOffered = 0.0
     private var epoch = UUID()
     private var game = "general", version = "1"
@@ -20,6 +21,8 @@ final class SpatialUIPipeline {
     private var rows: [OCRLine] = []
     private var screen: SpatialScreen?
     private var visual = ""
+    private var signature = FrameSignature()
+    private var dimensions = ""
     private var lastScan = 0.0
     private var sourceConfirmed = false, missingScans = 0
     private var working = false
@@ -42,9 +45,10 @@ final class SpatialUIPipeline {
         }
     }
     func start() {
-        lock.lock(); accepting = true; lastOffered = 0; lock.unlock()
+        lock.lock(); accepting = true; session = UUID(); lastOffered = 0; lock.unlock()
         queue.async {
             self.epoch = UUID(); self.metrics = SpatialMetrics()
+            self.signature = FrameSignature(); self.dimensions = ""
             if self.store == nil {
                 let root = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("SpatialUI",isDirectory:true)
                 do {
@@ -56,7 +60,7 @@ final class SpatialUIPipeline {
         }
     }
     func stop(completion: (() -> Void)? = nil) {
-        lock.lock(); accepting = false; lock.unlock()
+        lock.lock(); accepting = false; session = UUID(); lock.unlock()
         queue.async {
             self.clear(); self.store?.releaseMemory(); self.store = nil
             completion?()
@@ -65,25 +69,37 @@ final class SpatialUIPipeline {
     func memoryPressure() { queue.async { self.store?.releaseMemory(); self.failures = BoundedLRU(capacity:64) } }
     func invalidate() { queue.async { self.clear() } }
     func setEnabled(_ value: Bool) {
-        lock.lock(); enabled = value; lock.unlock()
+        lock.lock(); let changed = enabled != value; enabled = value; lock.unlock()
+        guard changed else { return }
         invalidate()
     }
     private var active: Bool { lock.lock(); defer{lock.unlock()}; return accepting && enabled }
+    private func accepts(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return accepting && enabled && session == id }
     func offer(_ buffer: CVPixelBuffer, now: Double) {
         lock.lock()
         guard accepting, enabled, !offered, now-lastOffered >= 0.85 else { lock.unlock(); return }
+        let offeredSession = session
         offered = true; lastOffered = now; lock.unlock()
         queue.async { [self] in
             defer { lock.lock(); offered = false; lock.unlock() }
-            guard active, !working else { return }
+            guard accepts(offeredSession) else { return }
+            let probe = PipelineProbe.begin(.spatial); defer { PipelineProbe.end(probe) }
             frameAspect = Double(CVPixelBufferGetWidth(buffer))/Double(max(1,CVPixelBufferGetHeight(buffer)))
+            let size = "\(CVPixelBufferGetWidth(buffer))x\(CVPixelBufferGetHeight(buffer))"
+            if size != dimensions { clear(); signature = FrameSignature(); dimensions = size }
             let hash = FrameSignature.perceptualHash(buffer)
-            // Revalidate anchors periodically even with unchanged pixels. Heartbeat
-            // leases remain bounded and stop when fresh frames stop arriving.
-            if !hash.isEmpty, hash == visual, now-lastScan < 1.5, sourceConfirmed, screen != nil { emit(now:now); return }
+            // Full-frame change gating, with bounded periodic observation even
+            // on gameplay. No screenshot retention or OCR crop is introduced.
+            let scan = signature.shouldRecognize(buffer,roi:SourceBox(x:0,y:0,w:1,h:1),now:now,hasText:screen != nil,fullFrame:true,maximumInterval:screen == nil ? 2.5 : 1.5)
+            if !scan {
+                metrics.unchangedFrames += 1
+                if sourceConfirmed { lastScan = now; emit(now:now) }
+                translateNext(); report(); return
+            }
+            if signature.pixelsChanged { publishClear(); sourceConfirmed = false; epoch = UUID(); onRegions?([]) }
             let began = ProcessInfo.processInfo.systemUptime
-            let lines = (try? autoreleasepool { try ocr.menuLines(buffer,roi:SourceBox(x:0,y:0,w:1,h:1)) }) ?? []
-            guard active else { return }
+            let lines = (try? autoreleasepool { try ocr.fullFrameMenuLines(buffer) }) ?? []
+            guard accepts(offeredSession) else { return }
             guard let verifiedArrival = verifyFrame(buffer,now) else {
                 clear(); report(); return
             }
@@ -91,7 +107,7 @@ final class SpatialUIPipeline {
             let safe = lines.filter{!TextPrivacy.excluded($0.text)}
             let category = SpatialRecognition.category(safe)
             metrics.category = category.rawValue; metrics.observedRows = safe.count; metrics.selectedRows = 0
-            guard category != .gameplay else { missing(); report(); return }
+            guard category != .gameplay else { clear(); report(); return }
             let observed = SpatialRecognition.rows(safe,dialogue:dialogue,category:category)
             metrics.selectedRows = observed.count
             guard !observed.isEmpty else { missing(); return }
@@ -112,13 +128,16 @@ final class SpatialUIPipeline {
             // ambiguous screen match can only recall an exact source translation.
             var elements: [SpatialElement] = []
             for row in rows {
-                if let cached = try? store?.translation(game:game,version:version,source:row.text) {
+                if let cached = try? store?.translation(game:game,version:version,source:row.text,context:screen?.id ?? fingerprint) {
                     metrics.cacheHits += 1
                     elements.append(element(row,target:cached.0,origin:cached.1,category:category))
                 } else { metrics.misses += 1 }
             }
             screen?.elements = elements; screen?.fingerprint = fingerprint; screen?.observed = Date().timeIntervalSince1970; screen?.uses += 1
-            if let screen { try? store?.save(screen,version:version) }
+            if changed, let screen, let store {
+                do { try store.save(screen,version:version); metrics.screenWrites += 1 }
+                catch { metrics.rejected += 1 }
+            }
             onRegions?(rows.map(\.box)); emit(now:ProcessInfo.processInfo.systemUptime)
             metrics.recall.record((ProcessInfo.processInfo.systemUptime-began)*1000)
             translateNext(); report()
@@ -155,11 +174,16 @@ final class SpatialUIPipeline {
                       ProcessInfo.processInfo.systemUptime-self.lastScan < 1.6,
                       self.rows.contains(where:{SpatialRecognition.key($0.text) == SpatialRecognition.key(row.text) && abs($0.box.y-row.box.y)<0.035}) else { self.translateNext(); return }
                 if case .success(let decision) = result, SpatialTarget.valid(source:row.text,target:decision.text) {
-                    do { try self.store?.saveTranslation(game:game,version:version,source:row.text,target:decision.text,origin:decision.origin.rawValue,now:Date().timeIntervalSince1970) }
+                    do { try self.store?.saveTranslation(game:game,version:version,source:row.text,target:decision.text,origin:decision.origin.rawValue,now:Date().timeIntervalSince1970,context:screen.id) }
                     catch { self.metrics.rejected += 1 }
-                    self.screen?.elements.append(self.element(row,target:decision.text,origin:decision.origin.rawValue,category:screen.category))
+                    let matches = self.rows.filter { SpatialRecognition.key($0.text) == SpatialRecognition.key(row.text) }
+                    self.screen?.elements.removeAll { $0.normalized == SpatialRecognition.key(row.text) }
+                    self.screen?.elements.append(contentsOf:matches.map { self.element($0,target:decision.text,origin:decision.origin.rawValue,category:screen.category) })
                     if SpatialRecognition.dynamic(row.text,category:screen.category) { self.metrics.dynamicUpdates += 1 }
-                    if let saved = self.screen { try? self.store?.save(saved,version:version) }
+                    if let saved = self.screen, let store = self.store {
+                        do { try store.save(saved,version:version); self.metrics.screenWrites += 1 }
+                        catch { self.metrics.rejected += 1 }
+                    }
                     self.emit(now:ProcessInfo.processInfo.systemUptime)
                 } else if case .failure(let error) = result, error is CancellationError {
                     // Dialogue shares the bounded worker. Its cancellation is

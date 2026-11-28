@@ -35,6 +35,13 @@ enum SourceGuidedPunctuation {
         let sourceTail = terminalRun(source)
         let question = sourceTail.contains("?") || sourceTail.contains("؟")
         var repairs = 0
+        // An isolated boundary bracket absent from the source is a witnessed
+        // artifact. Balanced parentheses, quotations and interior marks survive.
+        if !source.contains(where:{bracketMarks.contains($0)}), !body.contains(where:{quotes.contains($0)}),
+           body.filter({bracketMarks.contains($0)}).count == 1 {
+            if let first = body.first, bracketMarks.contains(first) { body.removeFirst(); body = body.trimmingCharacters(in:.whitespaces); repairs += 1 }
+            else if let last = body.last, bracketMarks.contains(last) { body.removeLast(); body = body.trimmingCharacters(in:.whitespaces); repairs += 1 }
+        }
         let quoted = body.contains(where:{quotes.contains($0)})
         if !quoted, !sourceTail.isEmpty, terminalRun(body).isEmpty, let first = body.first, terminals.contains(first) {
             let prefix = first == "." ? String(body.prefix(while:{$0 == "."})) : String(first)

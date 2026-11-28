@@ -219,6 +219,7 @@ final class RemotePlayService {
                         guard let user else { return }; Unmanaged<StreamContext>.fromOpaque(user).takeUnretainedValue().event(Int(event),Int(reason))
                     },{ bytes,count,user in
                         guard let bytes, let user, count > 0, count <= 4*1024*1024 else { return false }
+                        let probe = PipelineProbe.begin(.chiaki); defer { PipelineProbe.end(probe) }
                         return Unmanaged<StreamContext>.fromOpaque(user).takeUnretainedValue().decoder.decode(Data(bytes:bytes,count:count))
                     },Unmanaged.passUnretained(ctx).toOpaque(),&error)
                 }

@@ -352,6 +352,7 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         translator.load { result in if case .failure(let error) = result { XCTFail(error.localizedDescription) }; loaded.fulfill() }
         await fulfillment(of:[loaded],timeout:30)
         var sources = Set<String>(), dialogue = false, clears = 0
+        var cacheHits = 0
         var trace: [[String:Any]] = []
         let pipeline = FramePipeline(translator:translator,softwareImageContext:true) { message in
             DispatchQueue.main.async {
@@ -380,6 +381,7 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         pipeline.configureMenus(options)
         pipeline.configureSpatial(game:"synthetic-field-repair",version:UUID().uuidString)
         pipeline.onSpatialMetrics = { metrics in
+            cacheHits = metrics.cacheHits
             trace.append(["stage":"spatial-metrics","scans":metrics.scans,"observed":metrics.observedRows,
                           "selected":metrics.selectedRows,"rejected":metrics.rejected,"published":metrics.published])
             if trace.count > 40 { trace.removeFirst() }
@@ -396,6 +398,12 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         try await feed(frame([("Settings",CGPoint(x:140,y:140),.white),("Audio",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
             sources.isSuperset(of:["Audio","Back"])
         }
+        options.allowedMenus = [AllowedMenu(title:"Unseen saved screen",region:SourceBox(x:0,y:0,w:1,h:1),anchors:[
+            MenuAnchor(text:"Moonlight Lodge",box:SourceBox(x:0.1,y:0.2,w:0.3,h:0.04)),
+            MenuAnchor(text:"Save game",box:SourceBox(x:0.1,y:0.3,w:0.3,h:0.04)),
+            MenuAnchor(text:"Return to camp",box:SourceBox(x:0.1,y:0.4,w:0.3,h:0.04))])]
+        XCTAssertTrue(options.usesConfiguredMenus)
+        pipeline.configureMenus(options) // An absent saved screen must not suppress automatic discovery.
         try await feed(frame([("Subtitles",CGPoint(x:140,y:140),.white),("Off",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
             sources.isSuperset(of:["Subtitles","Off"]) && !sources.contains("Audio")
         }
@@ -404,6 +412,16 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         }
         try await feed(frame([("Escape the police",CGPoint(x:100,y:100),.white),("POLICE",CGPoint(x:700,y:380),.white)])) {
             sources == ["Escape the police"]
+        }
+        try await feed(frame([("Messages",CGPoint(x:140,y:140),.white),("We should meet at dawn.",CGPoint(x:140,y:240),.white)])) {
+            sources.contains("We should meet at dawn.") && !sources.contains("Escape the police")
+        }
+        try await feed(frame([("Press X to continue",CGPoint(x:140,y:140),.white)])) {
+            sources == ["Press X to continue"]
+        }
+        let hitsBeforeReturn = cacheHits
+        try await feed(frame([("Settings",CGPoint(x:140,y:140),.white),("Audio",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
+            sources.isSuperset(of:["Audio","Back"]) && cacheHits > hitsBeforeReturn
         }
         let before = clears
         try await feed(frame([("We should leave now.",CGPoint(x:370,y:540),.white)])) { dialogue && sources.isEmpty && clears > before }

@@ -1,0 +1,110 @@
+{
+  "date": "2026-11-29",
+  "branch": "codex/gamelingo-0.6.0",
+  "base_commit": "8ccabd43e1eb764a20c151f4fd05d201b70f52a1",
+  "status": "native compilation and device acceptance pending; no application build started",
+  "python_tests": {
+    "packaging": 6,
+    "preview_gates": 4,
+    "stub_orchestration": 7,
+    "pack_converter": 17,
+    "upgrade060_sql_and_metadata": 5,
+    "passed": 39,
+    "failed": 0
+  },
+  "portable_source_validation": {
+    "passed": true,
+    "app_swift_files": 89,
+    "preserved_platform_files": 43
+  },
+  "syntax": {
+    "parsed_changed_files": 42,
+    "files": [
+      "android-tv/app/src/main/java/dev/gamelingo/tv/Receiver.kt",
+      "android-tv/app/src/main/java/dev/gamelingo/tv/ReceiverCapabilities.kt",
+      "android-tv/app/src/test/java/dev/gamelingo/tv/Upgrade060Test.kt",
+      "iOS/CoreTests/AdvancedDialogueTests.swift",
+      "iOS/CoreTests/NumericAndRecoveryTests.swift",
+      "iOS/CoreTests/Upgrade060Tests.swift",
+      "iOS/GameLingo/App/AppModel.swift",
+      "iOS/GameLingo/Controls/TranslationControlIntent.swift",
+      "iOS/GameLingo/Core/Dialogue.swift",
+      "iOS/GameLingo/Core/DialogueContent.swift",
+      "iOS/GameLingo/Core/GameIdentity.swift",
+      "iOS/GameLingo/Core/GameProfiles.swift",
+      "iOS/GameLingo/Core/HybridMetrics.swift",
+      "iOS/GameLingo/Core/ImprovementMemory.swift",
+      "iOS/GameLingo/Core/LearningSafety.swift",
+      "iOS/GameLingo/Core/PackDatabase.swift",
+      "iOS/GameLingo/Core/PackFuzzyMatching.swift",
+      "iOS/GameLingo/Core/RuntimeMeasurement.swift",
+      "iOS/GameLingo/Core/SessionControlState.swift",
+      "iOS/GameLingo/Core/SessionPolicy.swift",
+      "iOS/GameLingo/Core/SpatialTranslation.swift",
+      "iOS/GameLingo/Core/TranslationQuality.swift",
+      "iOS/GameLingo/Networking/TVHub.swift",
+      "iOS/GameLingo/OCR/VisionDialogueOCR.swift",
+      "iOS/GameLingo/RemotePlay/RemotePlayService.swift",
+      "iOS/GameLingo/Services/PipelineProbe.swift",
+      "iOS/GameLingo/Translation/ImprovementWorker.swift",
+      "iOS/GameLingo/Translation/OfflineTranslator.swift",
+      "iOS/GameLingo/Translation/TranslationPacks.swift",
+      "iOS/GameLingo/VideoProcessing/FramePipeline.swift",
+      "iOS/GameLingo/VideoProcessing/FrameSignature.swift",
+      "iOS/GameLingo/VideoProcessing/SpatialUIPipeline.swift",
+      "iOS/GameLingo/VideoProcessing/VideoDecoder.swift",
+      "iOS/GameLingo/Views/GamePackLibraryView.swift",
+      "iOS/GameLingo/Views/GameProfilesView.swift",
+      "iOS/GameLingo/Views/MainView.swift",
+      "iOS/GameLingo/Views/TranslationSettingsView.swift",
+      "iOS/GameLingoControls/GameLingoControls.swift",
+      "iOS/GameLingoTests/AppleIntegrationTests.swift",
+      "iOS/GameLingoTests/PackIntegrationTests.swift",
+      "iOS/GameLingoTests/PlayExperienceIntegrationTests.swift",
+      "iOS/GameLingoTests/TranslationControlTests.swift"
+    ],
+    "new_errors": [],
+    "unchanged_baseline_parser_issues": [
+      {
+        "file": "iOS/CoreTests/AdvancedDialogueTests.swift",
+        "kind": "ERROR",
+        "row": 81,
+        "context": "      var weak = job(\"weak\",\"At the river\"); weak.confidence = 0.2\n        memory.observe(weak"
+      },
+      {
+        "file": "iOS/GameLingo/Translation/TranslationPacks.swift",
+        "kind": "!",
+        "row": 271,
+        "context": "ernal,check:check) { completion($0.map{_ in ()}) }\n    }\n    func importPackDetailed(_ ext"
+      }
+    ],
+    "is_typecheck": false,
+    "line_endings_normalized": true
+  },
+  "native_tests": {
+    "swift_core": "not run: Swift unavailable",
+    "ios_integration": "not run: Xcode/macOS unavailable",
+    "android": "not run: JDK17/21, Gradle8.9 and Android SDK34 unavailable"
+  },
+  "builds": {
+    "started": false,
+    "remote_workflow_started": false,
+    "artifacts_created": [],
+    "build_url": null
+  },
+  "user_file": {
+    "path": "validation/TCL-UPDATE-BUILD15-2026-11-28.json",
+    "sha256_at_final_inspection": "224b9c269ceee0f8ca997a7569faa653dc4b1cb412e9f52486a5bb8b683e0963",
+    "untracked_preserved": true,
+    "final_hash_rechecked": true
+  },
+  "git_diff_check": "passed",
+  "field_learning_export_found_in_workspace_or_attachment_search": false,
+  "development_check_runtime": {
+    "python": "3.12.14",
+    "tree_sitter": "0.27.0",
+    "tree_sitter_swift": "0.7.4",
+    "tree_sitter_kotlin": "1.1.0",
+    "app_dependency_added": false
+  }
+}

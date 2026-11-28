@@ -1,7 +1,7 @@
-name: GameLingo 0.5 core and TV
+name: GameLingo 0.6 core and TV
 on:
   push:
-    branches: ['codex/gamelingo-0.5.0']
+    branches: ['codex/gamelingo-0.6.0']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 iOS/Scripts/validate-source.py
+      - run: python3 iOS/Scripts/test-upgrade060-portable.py
       - run: swift test --package-path iOS
   television:
     runs-on: ubuntu-latest
@@ -28,11 +29,11 @@ jobs:
           gradle-version: '8.9'
           cache-read-only: false
       - run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
-      - run: gradle -p android-tv --console plain :app:testDebugUnitTest :app:assembleDebug
+      - run: gradle -p android-tv --console plain :app:testDebugUnitTest :app:assembleRelease
       - uses: actions/upload-artifact@v7
         with:
-          name: GameLingo-TV-0.5.0-APK
-          path: android-tv/app/build/outputs/apk/debug/app-debug.apk
+          name: GameLingo-TV-0.6.0-unsigned-APK
+          path: android-tv/app/build/outputs/apk/release/app-release-unsigned.apk
       - uses: actions/upload-artifact@v7
         if: always()
         with:

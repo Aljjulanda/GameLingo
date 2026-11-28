@@ -30,6 +30,6 @@ enum PackFuzzyMatching {
         let targets = Set(eligible.map{$0.0.target})
         guard targets.count <= 1 else { return PackMatch(text:nil,kind:.ambiguous) }
         guard let match = eligible.first else { return PackMatch(text:nil,kind:.missing) }
-        return PackMatch(text:match.0.target,kind:match.1)
+        return PackMatch(text:match.0.target,kind:match.1,referenceSource:match.1 == .ocrTolerant ? match.0.source : nil)
     }
 }

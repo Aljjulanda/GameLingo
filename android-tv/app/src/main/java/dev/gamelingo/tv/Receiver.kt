@@ -75,6 +75,7 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
     private var settingsRevision = -1L
     private var lastFailure = ""
     private var displayAcknowledgement = false
+    private var spatialAcknowledgement = false
     private var wantedConnection = false
     private val discovery = PinnedDiscovery(context) { host,fingerprint ->
         if(wantedConnection && pin.isEmpty() && prefix==fingerprint && session.isEmpty() && host!=address) {
@@ -153,7 +154,7 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
                 try {
                     val auth = if (pin.isNotEmpty()) JSONObject().put("type","pair").put("pin",pin)
                         else JSONObject().put("type","hello").put("token", Pairing.decrypt(prefs.getString("token","")!!))
-                    ws.send(auth.put("v",1).put("features",JSONArray(listOf("document_v1","speaker_v1","display_ack","menu_v1","spatial_v1","source_lifetime_v1","roi_edit_v1","persistent_preview_v1"))).toString())
+                    ws.send(auth.put("v",1).put("capability_revision",ReceiverCapabilities.revision).put("features",JSONArray(ReceiverCapabilities.features)).toString())
                 } catch (_: Exception) { stop(); status("أعد الاقتران من إعدادات GameLingo") }
             }
             override fun onMessage(ws: WebSocket, text: String) = onMain {
@@ -178,7 +179,10 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
                             // Persist a discovered address only after TLS pinning and token authentication.
                             if(pin.isEmpty() && observedFingerprint==prefix) prefs.edit().putString("host",address).apply()
                             serverTime = m.getLong("time_ms"); syncTime = SystemClock.elapsedRealtime()
-                            render(null); diagnostic("auth.ok", "متصل · في انتظار الترجمة")
+                            val negotiated = m.optJSONArray("capabilities")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+                            spatialAcknowledgement = "spatial_ack_v1" in negotiated
+                            val capabilityError = ReceiverCapabilities.incompatibility(if(m.has("capability_revision")) m.getInt("capability_revision") else null, negotiated)
+                            render(null); diagnostic("auth.ok", capabilityError ?: "Connected · menu/spatial capabilities negotiated")
                         }
                         "subtitle_show", "subtitle_update", "subtitle_hide", "subtitle_clear", "subtitle_source_gone", "subtitle_source_present", "context_show", "context_present", "context_clear" -> {
                             if (session.isEmpty() || m.optString("session") != session || m.getLong("seq") <= sequence) return@onMain
@@ -218,6 +222,10 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
                         "menu_snapshot", "menu_clear", "roi_edit_start", "roi_edit_end" -> {
                             if(session.isEmpty() || m.optString("session")!=session || m.getLong("seq")<=sequence) return@onMain
                             sequence=m.getLong("seq"); render(m)
+                            if(spatialAcknowledgement && m.optString("type")=="menu_snapshot" && m.optBoolean("spatial")) {
+                                ws.send(JSONObject().put("v",1).put("type","spatial_ack").put("session",session)
+                                    .put("seq",sequence).put("menu_id",m.getString("menu_id")).toString())
+                            }
                         }
                         "document_show", "document_hide" -> {
                             if(session.isEmpty() || m.optString("session")!=session || m.getLong("seq")<=sequence) return@onMain
@@ -254,6 +262,7 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
         client?.connectionPool?.evictAll(); client = null
         session = ""; sequence = 0; render(null)
         displayAcknowledgement = false
+        spatialAcknowledgement = false
     }
     private fun retry(reason: String) {
         lastFailure = reason

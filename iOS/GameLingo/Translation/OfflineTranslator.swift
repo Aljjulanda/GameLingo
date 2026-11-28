@@ -11,7 +11,7 @@ final class OfflineTranslator {
     static let required = ["model/model.bin","model/shared_vocabulary.txt","sentencepiece.model","metadata.json","README.md"]
     let folder: URL
     let packs: TranslationPackStore?
-    private let queue = DispatchQueue(label:"dev.gamelingo.translation",qos:.userInitiated)
+    private let queue = DispatchQueue(label:"dev.gamelingo.translation",qos:.userInitiated,autoreleaseFrequency:.workItem)
     private let lock = NSLock()
     private var engine: GLTranslation?
     private var cancellationGeneration: UInt64 = 0
@@ -88,6 +88,7 @@ final class OfflineTranslator {
                 guard isCurrent(generation), !source.isEmpty, source.count <= 1800 else { throw CancellationError() }
                 lock.lock(); let current = engine; current?.resume(); lock.unlock()
                 var error: NSError?
+                let probe = PipelineProbe.begin(.argos); defer { PipelineProbe.end(probe) }
                 guard let current, let output = current.translate(source,error:&error), isCurrent(generation) else { throw error ?? LingoError.invalid("تعذر توليد اقتراح محلي") as NSError }
                 completion(.success(output))
             } catch { completion(.failure(error)) }
@@ -118,6 +119,7 @@ final class OfflineTranslator {
                 func decision(_ value: String, _ origin: TranslationOrigin) -> TranslationDecision {
                     var chosen = TranslationDecision(text:value,origin:origin,fallback:(origin == .argosInference || origin == .argosCache) ? fallback : nil,game:lookup.game,pack:lookup.pack)
                     if quality[.punctuationTrace] || quality[.punctuationRepair] { chosen.punctuationUnbalanced = SourceGuidedPunctuation.unbalanced(value) }
+                    chosen.ocrReference = lookup.ocrReference
                     return chosen
                 }
                 if let corrected {
@@ -149,6 +151,9 @@ final class OfflineTranslator {
                     var error: NSError?
                     var engineInput: String?, rawOutput: String?
                     func infer(_ input: String) throws -> String {
+                        guard isCurrent(generation) else { throw CancellationError() }
+                        packs?.recordArgosInference()
+                        let probe = PipelineProbe.begin(.argos); defer { PipelineProbe.end(probe) }
                         guard isCurrent(generation), let output = current.translate(input,error:&error), !output.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw error ?? LingoError.invalid("الترجمة فارغة") as NSError }
                         if engineDiagnostics { engineInput = input; rawOutput = output }
                         return output

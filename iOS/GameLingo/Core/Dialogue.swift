@@ -104,6 +104,7 @@ struct DialogueJob: Equatable {
     var engineText: String? = nil
     var cue: String? = nil
     var speakerArabic: String? = nil
+    var speakerConfidence: Double? = nil
 }
 
 enum Observation {

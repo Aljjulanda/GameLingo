@@ -61,6 +61,7 @@ struct PackMatch {
     enum Kind: String { case exact, normalized, punctuationless, ocrTolerant, fuzzy, missing, ambiguous, unsupported, unavailable }
     var text: String?
     var kind: Kind
+    var referenceSource: String? = nil
 }
 
 /// One read-only connection, two prepared lookup statements, bounded page cache.

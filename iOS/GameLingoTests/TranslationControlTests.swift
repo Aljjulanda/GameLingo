@@ -33,6 +33,9 @@ final class TranslationControlTests: XCTestCase {
         XCTAssertFalse(model.running)
         XCTAssertEqual(model.sessionStatus,"أُوقفت من مركز التحكم")
         XCTAssertEqual(SessionControlStore.snapshot().phase,.stopped)
+        _ = try await intent.perform()
+        XCTAssertFalse(model.controlEnabled); XCTAssertFalse(model.controlSessionExecuting)
+        XCTAssertEqual(SessionControlStore.snapshot().phase,.stopped,"Repeated OFF is idempotent")
     }
     @available(iOS 18.0, *)
     @MainActor

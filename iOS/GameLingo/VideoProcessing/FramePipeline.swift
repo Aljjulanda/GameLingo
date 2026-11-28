@@ -3,6 +3,7 @@ import CoreVideo
 import CoreImage
 
 struct PipelineMetrics {
+    var ocrMemoryAttempts = 0, ocrMemoryPublications = 0
     var lastFrameAt: Double?, lastOCRAt: Double?, lastTranslationAt: Double?
     var ocrMilliseconds = 0.0, translationMilliseconds = 0.0, frameMilliseconds = 0.0, samplingRate = 0.0
     var actualOCRRate = 0.0
@@ -64,10 +65,12 @@ final class FramePipeline {
     func memoryPressure() { queue.async { self.spatial.memoryPressure(); self.previewContext.clearCaches(); self.translations = BoundedLRU(capacity:8); self.menuCache = BoundedLRU(capacity:128) } }
     private var learningConsent = false
     private var improvedMemory = ImprovedMemorySnapshot()
+    private var gameAliases: [String:String] = [:]
+    func configureGameAliases(_ value: [String:String]) { queue.async { self.gameAliases = value; self.improvedMemory.aliases = value } }
     func configureLearning(_ enabled: Bool) { queue.async { self.learningConsent = enabled } }
-    func configureImprovedMemory(_ value: ImprovedMemorySnapshot) { queue.async { self.improvedMemory = value; self.translations = BoundedLRU(capacity:8) } }
+    func configureImprovedMemory(_ value: ImprovedMemorySnapshot) { queue.async { self.improvedMemory = value; self.improvedMemory.aliases = self.gameAliases; self.translations = BoundedLRU(capacity:8) } }
     private func learningContext(source: String, speaker: String?) -> String {
-        let previous = memory.entries.filter{$0.confidence >= 0.9 && DialogueText.normalized($0.source) != DialogueText.normalized(source)}.suffix(2)
+        let previous = memory.entries.filter{$0.confidence >= 0.9 && DialogueText.normalized($0.source) != DialogueText.normalized(source)}.suffix(max(1,min(10,advanced.contextCapacity)))
         guard !previous.isEmpty else { return "" }
         return String(((speaker ?? "-")+"|"+previous.map{($0.speaker ?? "-")+":"+$0.source}.joined(separator:"|")).prefix(4096))
     }
@@ -94,6 +97,7 @@ final class FramePipeline {
     private var menuCache = BoundedLRU<String,String>(capacity:128)
     private var menuLastSeen = 0.0
     private var menuLastPublished = 0.0
+    private var configuredMenuLastSample = 0.0
     private let previewContext = CIContext(options:[.cacheIntermediates:false])
     func setPreview(_ enabled: Bool) { queue.async { self.previewEnabled = enabled; self.previewRequested = enabled } }
     func requestSetupFrame(region: SourceBox) { queue.async { self.setupRegion = region; self.setupRequested = true; self.previewRequested = true } }
@@ -117,13 +121,13 @@ final class FramePipeline {
                 finishCurrentMenu("تغيرت إعدادات القوائم؛ أعد الطلب")
             }
             menuOptions = value; menuFailures = []; menuEpoch = UUID(); menuIdentity = nil; menuItems = []; menuReadings = []; menuCache = BoundedLRU(capacity:128)
-            spatial.setEnabled(!value.usesConfiguredMenus && !reading && !currentMenu.active); spatialRegions = []
+            spatial.setEnabled(!reading && !currentMenu.active); spatialRegions = []
             publish(TVProtocol.envelope("menu_clear"))
         }
     }
     private let translator: OfflineTranslator
     private let publish: ([String:Any]) -> Void
-    private let queue = DispatchQueue(label:"dev.gamelingo.ocr",qos:.userInitiated)
+    private let queue = DispatchQueue(label:"dev.gamelingo.ocr",qos:.userInitiated,autoreleaseFrequency:.workItem)
     private let slotLock = NSLock()
     private var latest: (CVPixelBuffer,TimeInterval,Int64)?
     private var lastArrival = 0.0
@@ -393,7 +397,6 @@ final class FramePipeline {
         sourceStalled = false
         lastSample = now; metrics.frames &+= 1; metrics.dropped = dropped
         metrics.lastFrameAt = received
-        if !reading && !currentMenu.active && !menuOptions.usesConfiguredMenus { spatial.offer(buffer,now:now) }
         if previewEnabled || previewRequested {
             previewRequested = false
             let lines = setupRequested ? (try? ocr.menuLines(buffer,roi:setupRegion)) ?? [] : []
@@ -407,6 +410,12 @@ final class FramePipeline {
         }
         if menuOptions.usesConfiguredMenus && !reading { processMenu(buffer,now:now) }
         else if !menuItems.isEmpty { clearMenu() }
+        // A saved template owns only a positively matched screen. Otherwise
+        // automatic full-frame discovery remains available without setup.
+        if !reading && !currentMenu.active {
+            spatial.setEnabled(menuIdentity == nil)
+            if menuIdentity == nil { spatial.offer(buffer,now:received) }
+        }
         if reading {
             if captureRequested {
                 captureRequested = false
@@ -495,6 +504,7 @@ final class FramePipeline {
             case .gone(let id):
                 translator.cancel(); pending = nil; publish(TVProtocol.envelope("subtitle_source_gone",fields:["id":id,"source_generation":Int(tracker.generation)])); lastTextChange = now
             case .dialogue(var job,let previous):
+                job.speakerConfidence = content.speakerConfidence
                 job.engineText = content.engineText; job.cue = content.cue
                 if quality[.learnNames], let speaker = content.speaker, let form = content.labelForm, let namesStore {
                     do {
@@ -664,6 +674,8 @@ final class FramePipeline {
         publishMenu(context,now:now); reportCurrentMenu(ticket:ticket)
     }
     private func processMenu(_ buffer: CVPixelBuffer, now: Double) {
+        guard now-configuredMenuLastSample >= 0.85 else { return }
+        configuredMenuLastSample = now
         do {
             let regions = menuOptions.allowedMenus.filter{$0.enabled && $0.valid}.map(\.region)
             let lines = try autoreleasepool { try ocr.menuLines(buffer,regions:regions) }
@@ -732,18 +744,21 @@ final class FramePipeline {
         let publicationToken = recentToken
         memory.prune(now:ProcessInfo.processInfo.systemUptime)
         let cached = translations.get(job.id)
-        let engineInput = job.engineText ?? job.text
+        let activeSelection = translator.packs?.publication("",origin:.rule)
+        let originalInput = job.engineText ?? job.text
+        let engineInput = improvedMemory.correctedOCR(game:namesSnapshot.game,source:originalInput,context:learningContext(source:job.text,speaker:job.speaker),authority:activeSelection?.pack.map { "pack-ocr:"+$0 }) ?? originalInput
+        if engineInput != originalInput { metrics.ocrMemoryAttempts += 1 }
         let reusable = !job.meaningfulCorrection && cached.map { DialogueText.same($0.0,job.text) && !DialogueText.prefix($0.0,job.text) } == true
         let cueOnly = engineInput.isEmpty && job.cue != nil
-        let correctionSource = engineInput.isEmpty ? job.text : engineInput
-        let selectedGame = translator.packs?.publication("",origin:.rule).game
+        let correctionSource = originalInput.isEmpty ? job.text : originalInput
+        let selectedGame = activeSelection?.game
         let applicable = translator.packs == nil || corrections.matches(game:selectedGame) ? corrections : CorrectionContext(correctionSnapshot,enabled:false)
         var override = DialogueOverride.resolve(source:correctionSource,corrections:applicable,reuse:reusable ? cached?.2 : nil,cue:cueOnly ? job.cue : nil) {
             Terminology.resolve(engineInput,rules:advanced.terminology,context:memory.entries.filter { $0.id != job.id })
         }
         let learningKey = learningContext(source:job.text,speaker:job.speaker)
         if override == nil,
-           let learned = improvedMemory.lookup(game:namesSnapshot.game,source:engineInput,context:learningKey) { override = TranslationDecision(text:learned,origin:.learningMemory,game:namesSnapshot.game) }
+           let learned = improvedMemory.lookup(game:namesSnapshot.game,source:engineInput,context:learningKey,authority:activeSelection?.pack.map { "pack-exact:"+$0 }) { override = TranslationDecision(text:learned,origin:.learningMemory,game:namesSnapshot.game) }
         let punctuationTrace = metrics.punctuationTrace
         let captureLines = pendingCapture, captureSegments = pendingSegments
         let selection = override != nil && (quality[.measurement] || quality[.provenanceMarker] || capture.active) ? translator.packs?.publication(job.id,origin:override?.origin ?? .rule) : nil
@@ -776,6 +791,7 @@ final class FramePipeline {
                     case .success(let decision):
                         let text = decision.text
                         if self.stability.shouldPublish(delivered) {
+                            if engineInput != originalInput { self.metrics.ocrMemoryPublications += 1 }
                             if !reusable { self.metrics.translationMilliseconds = latency; self.translationSamples.record(latency); self.metrics.translationP95 = self.translationSamples.p95 }
                             self.stability.didPublish(delivered)
                             self.translations.put((job.text,text,decision.withoutEngineTrace),for:job.id)
@@ -801,10 +817,11 @@ final class FramePipeline {
                             }
                             self.publish(message)
                             self.metrics.lastTranslationAt = ProcessInfo.processInfo.systemUptime
-                            if self.learningConsent, decision.origin == .packExact, let pack = decision.pack,
-                               var evidence = LearningSafety.confidence(source:engineInput,speaker:job.speaker,speakerConfidence:job.speaker == nil ? 0 : 0.9,ocr:job.confidence,ui:self.spatialRegions.contains(where:{$0.contains(job.box) || job.box.contains($0)})) {
-                                evidence.translation = 0.99
-                                let example = ImprovementExample(game:self.namesSnapshot.game,source:engineInput,context:learningKey,confidence:job.confidence,trustedTarget:text,authority:"pack-exact:"+pack,evidence:evidence)
+                            if self.learningConsent,
+                               var evidence = LearningSafety.confidence(source:decision.ocrReference ?? originalInput,speaker:job.speaker,speakerConfidence:job.speakerConfidence ?? 0,ocr:job.confidence,ui:self.spatialRegions.contains(where:{$0.contains(job.box) || job.box.contains($0)})) {
+                                let trusted = decision.origin == .packExact && decision.pack != nil
+                                evidence.translation = trusted ? 1 : 0
+                                let example = ImprovementExample(game:self.namesSnapshot.game,source:originalInput,context:learningKey,confidence:job.confidence,trustedTarget:trusted ? text : nil,authority:trusted ? "pack-exact:"+decision.pack! : decision.origin == .packOCR ? "pack-ocr:"+(decision.pack ?? "") : nil,evidence:evidence,candidateTarget:text,observedOrigin:decision.origin,ocrReference:decision.ocrReference)
                                 DispatchQueue.main.async { self.onLearningExample?(example) }
                             }
                             if self.quality[.corrections] {
