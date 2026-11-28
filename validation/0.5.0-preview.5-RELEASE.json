@@ -1,0 +1,41 @@
+{
+  "url": "https://github.com/Aljjulanda/GameLingo/releases/tag/ios-v0.5.0-preview.5",
+  "tag": "ios-v0.5.0-preview.5",
+  "release_id": 461386792,
+  "source_commit": "22c3820dc7e008fc720bb3681dca61678b869469",
+  "published_at": "2026-11-28T07:39:36Z",
+  "prerelease": true,
+  "stable_latest_preserved": 445055076,
+  "assets": [
+    {
+      "name": "GameLingo-0.5.0-build15-BUILD-VALIDATION.json",
+      "url": "https://github.com/Aljjulanda/GameLingo/releases/download/ios-v0.5.0-preview.5/GameLingo-0.5.0-build15-BUILD-VALIDATION.json",
+      "bytes": 2847,
+      "digest": "sha256:d20a1b688469c3d54f8b4b3880c05adb77d175aa291c9d5cde6d4fab8645808a"
+    },
+    {
+      "name": "GameLingo-0.5.0-build15-Report-AR.md",
+      "url": "https://github.com/Aljjulanda/GameLingo/releases/download/ios-v0.5.0-preview.5/GameLingo-0.5.0-build15-Report-AR.md",
+      "bytes": 5468,
+      "digest": "sha256:c3cb9446ce6df2cd95676fe2c34037dec4e345476402a9fdc629813ac3106656"
+    },
+    {
+      "name": "GameLingo-0.5.0-build15-unsigned.ipa",
+      "url": "https://github.com/Aljjulanda/GameLingo/releases/download/ios-v0.5.0-preview.5/GameLingo-0.5.0-build15-unsigned.ipa",
+      "bytes": 3669261,
+      "digest": "sha256:df3ef0d5827759dad14beaac853832170482c91ec1e2308b9aa20b80ff4bad1c"
+    },
+    {
+      "name": "GameLingo-TV-0.5.0-build15.apk",
+      "url": "https://github.com/Aljjulanda/GameLingo/releases/download/ios-v0.5.0-preview.5/GameLingo-TV-0.5.0-build15.apk",
+      "bytes": 1763046,
+      "digest": "sha256:7c0dbfdfa991e66af713e86a094f3d1fe300003aacdc01a698038d06c50e0740"
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "url": "https://github.com/Aljjulanda/GameLingo/releases/download/ios-v0.5.0-preview.5/SHA256SUMS.txt",
+      "bytes": 419,
+      "digest": "sha256:e469088486b59733f4dd9ec52b7a1f0063ad5d7c358765ede6edd7e4036f69b5"
+    }
+  ]
+}

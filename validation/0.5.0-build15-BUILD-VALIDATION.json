@@ -1,0 +1,93 @@
+{
+  "version": "0.5.0",
+  "ios_build": 15,
+  "tv_version_code": 15,
+  "source_commit": "22c3820dc7e008fc720bb3681dca61678b869469",
+  "branch": "codex/gamelingo-0.5.0",
+  "ios_run": {
+    "id": 46119740118,
+    "conclusion": "success",
+    "ipa_artifact_id": 15253861838,
+    "validation_artifact_id": 15253607433
+  },
+  "television": {
+    "run_id": 46119740131,
+    "job_id": 140901395919,
+    "conclusion": "success",
+    "ci_artifact_id": 15252919089,
+    "local_original_certificate_sha256": "48cf8a45a37f4e5c338f98fa7d5135c7cdbaf59d50b39b8bf591a79622a28e38",
+    "payload_identical_after_resigning": true,
+    "v2": true,
+    "v3": true,
+    "gradle_test_report": {
+      "tests": 61,
+      "failures": 0,
+      "ignored": 0
+    },
+    "device_build15_installed": false
+  },
+  "tests": {
+    "core_passed": 234,
+    "native_executed": 80,
+    "native_passed": 74,
+    "native_skipped": 6,
+    "picker_ui_passed": 2,
+    "control_integration_passed": 4,
+    "notification_presenter_passed": 4,
+    "automatic_menu_submenu_objective_dialogue_seconds": 23.79
+  },
+  "validation": {
+    "unsigned_arm64_ipa": true,
+    "both_bundles_build15": true,
+    "app_icon_180px": true,
+    "toggle_intent_metadata_in_both_bundles": true,
+    "extension_only_diagnostic_intent": true,
+    "openAppWhenRun": false,
+    "notification_settings_initial_viewports_reviewed": [
+      "normal-light-RTL",
+      "small-AX3-dark-RTL"
+    ],
+    "lower_settings_sections": "require scrolling; AX3 title truncates"
+  },
+  "synthetic_frame_output": [
+    {
+      "source": "Audio",
+      "target": "الصوت"
+    },
+    {
+      "source": "Subtitles",
+      "target": "الترجمة النصية"
+    },
+    {
+      "source": "Off",
+      "target": "إيقاف"
+    },
+    {
+      "source": "On",
+      "target": "تشغيل"
+    },
+    {
+      "source": "Escape the police",
+      "target": "اهرب من الشرطة"
+    }
+  ],
+  "device_acceptance": "pending; actual signed store IPA and iPhone Control Center rendering/routing/system banner not inspected; TV15 not installed; no new gameplay acceptance",
+  "remaining": [
+    "control icon and action require device test",
+    "vehicle lettering with unknown text remains ambiguous",
+    "pack mismatch device examples unavailable",
+    "local learning and hidden provenance badges remain field-untested"
+  ],
+  "packages": [
+    {
+      "path": "build/0.5.0-preview.5/GameLingo-0.5.0-build15-unsigned.ipa",
+      "bytes": 3669261,
+      "sha256": "df3ef0d5827759dad14beaac853832170482c91ec1e2308b9aa20b80ff4bad1c"
+    },
+    {
+      "path": "build/0.5.0-preview.5/GameLingo-TV-0.5.0-build15.apk",
+      "bytes": 1763046,
+      "sha256": "7c0dbfdfa991e66af713e86a094f3d1fe300003aacdc01a698038d06c50e0740"
+    }
+  ]
+}
