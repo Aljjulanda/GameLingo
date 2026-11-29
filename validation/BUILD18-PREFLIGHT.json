@@ -1,0 +1,57 @@
+{
+  "scope": "Session export reliability, per-game automatic menu off switch and stop-time image resource cleanup",
+  "version": "0.6.1",
+  "build": 18,
+  "base_commit": "b36cc772af11ff7ad75f370d7b326674ac221f43",
+  "checks": {
+    "diagnostic_portable_tests_passed": 7,
+    "upgrade_metadata_tests_passed": 5,
+    "pack_converter_tests_passed": 17,
+    "source_validation": "passed",
+    "changed_swift_parse": "passed; not compilation",
+    "diff_check": "passed"
+  },
+  "native_validation": "Authored tests pending first CI build; no native build started during local preparation.",
+  "new_native_tests": [
+    "saturated report integrity and restore",
+    "ZIP failure JSON fallback",
+    "checkpoint failure and non-finite resource handling",
+    "clear no-session failure",
+    "legacy profile persistence and automatic-menu off",
+    "real-frame automatic discovery off; existing explicit menu fixture now runs with automatic mode off"
+  ],
+  "memory_status": "Owned image caches and sampling autorelease scopes cleaned up. No reproduced allocator leak, hardware RSS reduction or energy improvement claimed.",
+  "disk_bounds": "Steady owned reports and one share output <=16 MiB; conservative per-export atomic/staging transient budget <=25 MiB after retiring prior-format share output. Retained build-17 share output is removed only after new output succeeds.",
+  "build_resume_authorization": "User explicitly authorized stopping edits at build start and independently reviewing/resuming every 30 minutes for this overnight run.",
+  "preserved_working_files": {
+    "AGENTS.md": "79207b7194423ced08d2e40f88c410162241e6a55f8ddab7d6620cad7cf60fcf",
+    "validation/0.6.0-build16-BUILD-VALIDATION.json": "7f7e34115a80552d319bf37bd7137ae02abda74215bd4381839b761bcd0b8f2b",
+    "validation/0.6.0-build17-BUILD-VALIDATION.json": "541b444d64acd946a15408195145c79f2cf4923faea2338a1be580e137d906a9",
+    "validation/0.6.0-build17-RELEASE.json": "75408d33e0c3bf2c699c25278ce122cf47e9b87908a948f044ec8bc15f4399aa",
+    "validation/0.6.0-build17-REPORT.md": "d3dbb0b821e566f17821b4a308c77803e746bef3b4021e5adea2ae4579327f2a",
+    "validation/0.6.0-preview.1-RELEASE.json": "b7d97d2233dc1e5661964d83b2e927ca3fa2a05884b7088d8be63e58108488eb",
+    "validation/0.6.0-preview.1-REPORT.md": "c35cab9188b0529c2bc712e79b09972a3059b87122bf78ecb5d08074b7c23300",
+    "validation/TCL-UPDATE-BUILD15-2026-11-28.json": "224b9c269ceee0f8ca997a7569faa653dc4b1cb412e9f52486a5bb8b683e0963",
+    "validation/TCL-UPDATE-BUILD16-2026-11-29.json": "45eb7fef6cfc66d1fa4fa92632167424f67aeaf58dc953581cef33931620b12f"
+  },
+  "changed_files": [
+    ".github/workflows/upgrade-checkpoint.yml",
+    "android-tv/app/build.gradle",
+    "iOS/CoreTests/Upgrade060Tests.swift",
+    "iOS/GameLingo/App/AppModel.swift",
+    "iOS/GameLingo/Core/GameProfiles.swift",
+    "iOS/GameLingo/OCR/VisionDialogueOCR.swift",
+    "iOS/GameLingo/Resources/Info.plist",
+    "iOS/GameLingo/Services/SessionReportStore.swift",
+    "iOS/GameLingo/VideoProcessing/FramePipeline.swift",
+    "iOS/GameLingo/VideoProcessing/SpatialUIPipeline.swift",
+    "iOS/GameLingo/Views/GameProfilesView.swift",
+    "iOS/GameLingo/Views/MainView.swift",
+    "iOS/GameLingoControls/Info.plist",
+    "iOS/GameLingoTests/PlayExperienceIntegrationTests.swift",
+    "iOS/GameLingoTests/SessionReportExportTests.swift",
+    "iOS/Scripts/test-upgrade060-portable.py",
+    "validation/BUILD18-EXPORT-MENUS-PLAN.md",
+    "validation/BUILD18-PREFLIGHT.json"
+  ]
+}

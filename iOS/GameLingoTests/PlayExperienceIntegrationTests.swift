@@ -35,6 +35,32 @@ final class PlayExperienceIntegrationTests: XCTestCase {
             let attachment = XCTAttachment(image:UIImage(cgImage:cg));attachment.name = name;attachment.lifetime = .keepAlways;add(attachment)
         }
     }
+    @MainActor
+    func testAutomaticMenusOffDoesNotRunSpatialDiscoveryOnRealFrames() async throws {
+        let translator = OfflineTranslator(folder:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        var automaticSnapshots = 0, spatialScans = 0
+        let processed = expectation(description:"Dialogue OCR still processes a frame with automatic menus off")
+        var observed = false
+        let pipeline = FramePipeline(translator:translator,softwareImageContext:true) { message in
+            if message["type"] as? String == "menu_snapshot" { automaticSnapshots += 1 }
+        }
+        pipeline.onSpatialMetrics = { spatialScans = $0.scans }
+        pipeline.onMetrics = { metrics in if metrics.recognitions > 0 && !observed { observed = true; processed.fulfill() } }
+        var options = GameOptions(); options.automaticMenuTranslation = false; options.menusEnabled = true
+        let pixels = try frame([("Settings",CGPoint(x:140,y:170),.white),("Audio",CGPoint(x:140,y:290),.white),("Back",CGPoint(x:140,y:410),.white)])
+        pipeline.configureMenus(options)
+        pipeline.start(roi:.dialogue,mode:.balanced)
+        let producer = Task { @MainActor in
+            while !Task.isCancelled { pipeline.offer(pixels); try? await Task.sleep(nanoseconds:100_000_000) }
+        }
+        await fulfillment(of:[processed],timeout:30)
+        producer.cancel(); await producer.value
+        let drained = expectation(description:"Both image owners stopped")
+        pipeline.stop { drained.fulfill() }
+        await fulfillment(of:[drained],timeout:15)
+        XCTAssertEqual(spatialScans,0)
+        XCTAssertEqual(automaticSnapshots,0)
+    }
     func testMenuConfigurationDoesNotCancelIndependentDialogueInference() throws {
         let folder = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"en_ar",withExtension:nil))
         let translator = OfflineTranslator(folder:folder)
@@ -317,6 +343,8 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         let initial = try frame([("Settings",CGPoint(x:140,y:170),.white),("Audio",CGPoint(x:140,y:290),.white),("Back",CGPoint(x:140,y:410),.white)])
         let changed = try frame([("Graphics",CGPoint(x:140,y:170),.white),("Language",CGPoint(x:140,y:290),.white),("Exit",CGPoint(x:140,y:410),.white)])
         let pixels = try frame([("Follow me to the gate.",CGPoint(x:260,y:530),.white)])
+        var manualOnly = GameOptions(); manualOnly.automaticMenuTranslation = false
+        pipeline.configureMenus(manualOnly)
         pipeline.start(roi:.dialogue,mode:.balanced); pipeline.setBackground(true)
         pipeline.requestCurrentMenu(ticket:UUID())
         await feed(initial,until:menuRead,timeout:30)

@@ -65,7 +65,7 @@ final class SpatialUIPipeline {
     func stop(completion: (() -> Void)? = nil) {
         lock.lock(); accepting = false; session = UUID(); lock.unlock()
         queue.async {
-            self.clear(); self.store?.releaseMemory(); self.store = nil
+            self.clear(); self.ocr.releaseImageCaches(); self.store?.releaseMemory(); self.store = nil
             completion?()
         }
     }

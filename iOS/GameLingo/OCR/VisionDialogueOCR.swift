@@ -41,6 +41,8 @@ final class VisionDialogueOCR {
         imageContext = CIContext(options:[.cacheIntermediates:false,.useSoftwareRenderer:softwareImageContext])
 #endif
     }
+    /// Owner-queue cleanup only; recognition options/regions remain unchanged.
+    func releaseImageCaches() { imageContext.clearCaches() }
     private func cropped(_ buffer: CVPixelBuffer, roi: SourceBox) throws -> CGImage {
         let width = Double(CVPixelBufferGetWidth(buffer)), height = Double(CVPixelBufferGetHeight(buffer))
         // Round inward: no pixel outside a manual selection reaches Vision.

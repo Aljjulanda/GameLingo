@@ -17,9 +17,12 @@ struct GameOptions: Codable, Equatable {
     var packEnabled = true
     var advanced = AdvancedSettings()
     var quality = QualitySettings()
+    // Optional for backward-compatible decoding of existing saved profiles.
+    var automaticMenuTranslation: Bool? = nil
+    var automaticMenuTranslationEnabled: Bool { automaticMenuTranslation != false }
     var menusEnabled = false
     var allowedMenus: [AllowedMenu] = []
-    var usesConfiguredMenus: Bool { menusEnabled && allowedMenus.contains { $0.enabled && $0.valid } }
+    var usesConfiguredMenus: Bool { automaticMenuTranslationEnabled && menusEnabled && allowedMenus.contains { $0.enabled && $0.valid } }
     var currentMenuAppearance: MenuAppearance?
     var suggestMenus: Bool?
     var valid: Bool { dialogueRegion.isValid && menuRegion.isValid && modelID == "argos-en_ar-1.0" && allowedMenus.count <= 32 && allowedMenus.allSatisfy(\.valid) && (currentMenuAppearance?.valid ?? true) }

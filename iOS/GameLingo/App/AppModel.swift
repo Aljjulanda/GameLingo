@@ -128,7 +128,7 @@ final class AppModel: ObservableObject {
     private var localMenuID = ""
     @Published var gameOptions = GameOptions() {
         didSet {
-            SessionReportRecorder.shared.event("configuration.game_options_changed",token:diagnosticToken,fields:["destination":gameOptions.destination.rawValue,"menus_enabled":String(gameOptions.menusEnabled),"configured_menus":String(gameOptions.allowedMenus.count)])
+            SessionReportRecorder.shared.event("configuration.game_options_changed",token:diagnosticToken,fields:["destination":gameOptions.destination.rawValue,"menus_enabled":String(gameOptions.menusEnabled),"configured_menus":String(gameOptions.allowedMenus.count),"automatic_menus":String(gameOptions.automaticMenuTranslationEnabled)])
             guard !applyingProfile else { return }
             if oldValue.destination != gameOptions.destination {
                 localSubtitles.clear(); hub.publish(TVProtocol.envelope("subtitle_clear"))
@@ -136,7 +136,11 @@ final class AppModel: ObservableObject {
                 if previewActive { preview(false); preview(true) }
                 if running && gameOptions.destination.tvEnabled && !tvListening && !hubStarting { connectTV() }
             }
-            if oldValue.menusEnabled != gameOptions.menusEnabled || oldValue.allowedMenus != gameOptions.allowedMenus || oldValue.menuRegion != gameOptions.menuRegion || oldValue.currentMenuAppearance != gameOptions.currentMenuAppearance || oldValue.suggestMenus != gameOptions.suggestMenus {
+            if oldValue.automaticMenuTranslationEnabled != gameOptions.automaticMenuTranslationEnabled,
+               !gameOptions.automaticMenuTranslationEnabled, currentMenuTicket == nil {
+                localMenuItems = []; localMenuUntil = 0; hub.publish(TVProtocol.envelope("menu_clear"))
+            }
+            if oldValue.automaticMenuTranslationEnabled != gameOptions.automaticMenuTranslationEnabled || oldValue.menusEnabled != gameOptions.menusEnabled || oldValue.allowedMenus != gameOptions.allowedMenus || oldValue.menuRegion != gameOptions.menuRegion || oldValue.currentMenuAppearance != gameOptions.currentMenuAppearance || oldValue.suggestMenus != gameOptions.suggestMenus {
                 configureMenuOptions()
             }
             saveCurrentProfile()
@@ -195,6 +199,10 @@ final class AppModel: ObservableObject {
         SessionReportRecorder.shared.event("output.route",token:diagnosticToken,fields:["type":message["type"] as? String ?? "unknown","id":message["id"] as? String ?? message["menu_id"] as? String ?? "none","destination":gameOptions.destination.rawValue],every:16)
         let type = message["type"] as? String ?? ""
         guard running || ["subtitle_clear","document_hide","menu_clear"].contains(type) else { SessionReportRecorder.shared.event("output.route_rejected",token:diagnosticToken,fields:["reason":"not_running","type":type]); return }
+        if type == "menu_snapshot", !gameOptions.automaticMenuTranslationEnabled,
+           !(message["menu_id"] as? String ?? "").hasPrefix("current-") {
+            SessionReportRecorder.shared.event("output.route_rejected",token:diagnosticToken,fields:["reason":"automatic_menus_disabled"]); return
+        }
         if type == "menu_snapshot", let id = message["menu_id"] as? String, id.hasPrefix("current-") {
             guard streamConnected, let ticket = currentMenuTicket, id == "current-"+ticket.uuidString else { return }
         }
@@ -309,16 +317,20 @@ final class AppModel: ObservableObject {
     private var lastReportCheckpoint = 0.0
     @Published var sessionReportExport: URL?
     @Published var sessionReportExporting = false
+    @Published var sessionReportExportNotice: String?
     @Published var sessionReportSharePresented = false
     func exportSessionReport() {
         guard !sessionReportExporting else { return }
-        sessionReportExporting = true
+        sessionReportExporting = true; sessionReportExportNotice = nil
         checkpointDiagnostics()
         SessionReportStore.shared.export(SessionReportRecorder.shared.snapshot(summary:performanceSnapshot)) { [weak self] result in
             self?.sessionReportExporting = false
             switch result {
-            case .success(let url): self?.sessionReportExport = url; self?.sessionReportSharePresented = true
-            case .failure: self?.errorMessage = "تعذر تجهيز تقرير الجلسة؛ التقارير السابقة محفوظة"
+            case .success(let url):
+                self?.sessionReportExport = url
+                self?.sessionReportExportNotice = url.pathExtension == "json" ? "تعذر إنشاء ZIP؛ جُهّز تقرير JSON واحد يتضمن ملخص الجلسة ورمز الخطأ ويمكن مشاركته." : nil
+                self?.sessionReportSharePresented = true
+            case .failure(let error): self?.errorMessage = error.localizedDescription
             }
         }
     }
@@ -354,6 +366,7 @@ final class AppModel: ObservableObject {
         value["mode"] = settings.mode.rawValue
         value["destination"] = gameOptions.destination.rawValue
         value["roi"] = "\(settings.roi.x),\(settings.roi.y),\(settings.roi.w),\(settings.roi.h)"
+        value["automatic_menu_translation"] = String(gameOptions.automaticMenuTranslationEnabled)
         value["menus_enabled"] = String(gameOptions.menusEnabled)
         value["configured_menu_count"] = String(gameOptions.allowedMenus.count)
         value["background_audio"] = String(settings.advanced.backgroundAudio)

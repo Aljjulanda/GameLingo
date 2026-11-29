@@ -26,7 +26,10 @@ struct GameProfilesView: View {
             }
             Section("ترجمة القوائم · مستقلة عن الحوار") {
                 Text(model.tvCapabilityStatus).font(.footnote)
+                Toggle("ترجمة القوائم تلقائيًا",isOn:Binding(get:{model.gameOptions.automaticMenuTranslationEnabled},set:{model.gameOptions.automaticMenuTranslation = $0}))
+                Text("يتحكم في اكتشاف القوائم وترجمتها تلقائيًا، بما فيها القوائم المسجلة. يبقى الحوار وطلب ترجمة القائمة الحالية يدويًا متاحين.").font(.footnote)
                 Toggle("تفعيل القوائم المسجلة",isOn:$model.gameOptions.menusEnabled)
+                    .disabled(!model.gameOptions.automaticMenuTranslationEnabled)
                 if model.tvConnected && !model.tvMenus { Text("حدّث GameLingo TV لعرض القوائم بمحاذاة الأصل.").font(.footnote) }
                 NavigationLink("تسجيل قائمة من إطار اللعبة") { GameFrameEditorView(menuSetup:true) }
                 Text("سجل كل قائمة صراحةً بثلاثة نصوص ثابتة مميزة ومواقعها. القيم والأعداد تُقرأ من الإطار الحالي. عند ضعف التطابق لا تظهر ترجمة القائمة.").font(.footnote)

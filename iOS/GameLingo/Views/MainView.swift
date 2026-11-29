@@ -154,11 +154,12 @@ struct PerformanceView: View {
                 HybridStatisticsView(library:model.packLibrary)
                 Section("النظام") {
                     metric("CPU · 100% تعني نواة واحدة",model.cpuPercent,suffix:"%")
-                    metric("ذاكرة العملية RSS",model.residentMegabytes,suffix:"MB")
+                    metric("ذاكرة العملية RSS",model.residentMegabytes,suffix:"MiB")
                     if let used = model.batteryUsed { metric("Battery change (− drain / + charge)",used,suffix:"pp") }
                     Text(model.audioStatus).font(.footnote)
                     Button(model.sessionReportExporting ? "جارٍ تجهيز التقرير…" : "تصدير تقرير الجلسة الموحد") { model.exportSessionReport() }
                         .disabled(model.sessionReportExporting)
+                    if let notice = model.sessionReportExportNotice { Text(notice).font(.footnote) }
                     Text("يُجمع تلقائيًا أثناء اللعب ويُحفظ عند الإيقاف. يتضمن أدلة نصية محدودة من اللعبة، ويبيّن صراحةً غياب أدلة التلفزيون. لا يُرفع تلقائيًا.").font(.footnote)
                     ShareLink(item:model.performanceSnapshot) { Label("مشاركة ملخص القياسات النصي",systemImage:"square.and.arrow.up") }
                     LabeledContent("الشبكة",value:model.networkStatus)

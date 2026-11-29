@@ -2,6 +2,27 @@ import XCTest
 @testable import LingoCore
 
 final class Upgrade060Tests: XCTestCase {
+    func testAutomaticMenuSwitchMigratesPersistsAndKeepsDialogueConfiguration() throws {
+        var legacy = GameOptions(); legacy.menusEnabled = true
+        legacy.allowedMenus = [AllowedMenu(title:"Fixture",region:SourceBox(x:0,y:0,w:1,h:1),anchors:[
+            MenuAnchor(text:"Moonlight Lodge",box:SourceBox(x:0.1,y:0.2,w:0.3,h:0.04)),
+            MenuAnchor(text:"Save game",box:SourceBox(x:0.1,y:0.3,w:0.3,h:0.04)),
+            MenuAnchor(text:"Return to camp",box:SourceBox(x:0.1,y:0.4,w:0.3,h:0.04))])]
+        let data = try JSONEncoder().encode(legacy)
+        XCTAssertFalse(String(decoding:data,as:UTF8.self).contains("automaticMenuTranslation"))
+        var options = try JSONDecoder().decode(GameOptions.self,from:data)
+        XCTAssertTrue(options.automaticMenuTranslationEnabled)
+        XCTAssertTrue(options.usesConfiguredMenus)
+        let dialogue = options.dialogueRegion
+        options.automaticMenuTranslation = false
+        XCTAssertFalse(options.usesConfiguredMenus)
+        XCTAssertEqual(options.dialogueRegion,dialogue)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try GameProfileStore(root:root); try store.ensure("fixture",title:"Fixture"); try store.update("fixture",options:options)
+        XCTAssertFalse(try XCTUnwrap(GameProfileStore(root:root).profile("fixture")).options.automaticMenuTranslationEnabled)
+        try store.undo("fixture"); XCTAssertTrue(try XCTUnwrap(store.profile("fixture")).options.automaticMenuTranslationEnabled)
+    }
     func testCapabilityRevisionPreservesLifetimeAndLegacySubtitleFallback() {
         let supported = TVCapabilities(features:TVCapabilities.supported,revision:1)
         XCTAssertTrue(supported.features.contains("source_lifetime_v1"))

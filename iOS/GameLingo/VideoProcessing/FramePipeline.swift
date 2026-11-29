@@ -121,7 +121,7 @@ final class FramePipeline {
                 finishCurrentMenu("تغيرت إعدادات القوائم؛ أعد الطلب")
             }
             menuOptions = value; menuFailures = []; menuEpoch = UUID(); menuIdentity = nil; menuItems = []; menuReadings = []; menuCache = BoundedLRU(capacity:128)
-            spatial.setEnabled(!reading && !currentMenu.active); spatialRegions = []
+            spatial.setEnabled(menuOptions.automaticMenuTranslationEnabled && !reading && !currentMenu.active); spatialRegions = []
             publish(TVProtocol.envelope("menu_clear"))
         }
     }
@@ -300,7 +300,7 @@ final class FramePipeline {
             spatial.start(diagnosticSession:diagnostic)
             let timer = DispatchSource.makeTimerSource(queue:queue)
             timer.schedule(deadline:.now(),repeating:.milliseconds(50),leeway:.milliseconds(10))
-            timer.setEventHandler { [weak self] in self?.sample() }; self.timer = timer; timer.resume()
+            timer.setEventHandler { [weak self] in autoreleasepool { self?.sample() } }; self.timer = timer; timer.resume()
         }
     }
     func configure(mode: PerformanceMode, thermal: Int, lowPower: Bool) {
@@ -344,7 +344,7 @@ final class FramePipeline {
         // callers retain the same asynchronous Stop behavior.
         queue.async { [self] in
             slotLock.lock(); active = false; latest = nil; slotLock.unlock()
-            reset(); publish(TVProtocol.envelope("subtitle_clear"))
+            reset(); previewContext.clearCaches(); publish(TVProtocol.envelope("subtitle_clear"))
             // Drain both OCR owners before fixtures or callers replace their
             // source. The callback previously retired only dialogue Vision.
             spatial.stop(completion:completion)
@@ -358,6 +358,7 @@ final class FramePipeline {
     }
     private func reset(preservingState: Bool = false) {
         finishReading(); finishCurrentMenu("توقفت الجلسة أو تغير المصدر")
+        ocr.releaseImageCaches()
 #if GAMELINGO_TYPEWRITER_RESEARCH
         heldPublication = nil; typewriter = TypewriterPublication(); typewriterScope = nil
 #endif
@@ -423,8 +424,8 @@ final class FramePipeline {
         // A saved template owns only a positively matched screen. Otherwise
         // automatic full-frame discovery remains available without setup.
         if !reading && !currentMenu.active {
-            spatial.setEnabled(menuIdentity == nil)
-            if menuIdentity == nil { spatial.offer(buffer,now:received,diagnosticSession:diagnostic) }
+            spatial.setEnabled(menuOptions.automaticMenuTranslationEnabled && menuIdentity == nil)
+            if menuOptions.automaticMenuTranslationEnabled && menuIdentity == nil { spatial.offer(buffer,now:received,diagnosticSession:diagnostic) }
         }
         if reading {
             if captureRequested {
@@ -586,7 +587,7 @@ final class FramePipeline {
         translator.cancel()
         slotLock.lock(); latest = nil; slotLock.unlock()
         currentMenu.close(message); clearMenu(); resetDialogueAfterMenu(); reportCurrentMenu(ticket:ticket)
-        spatial.setEnabled(!menuOptions.usesConfiguredMenus && !reading)
+        spatial.setEnabled(menuOptions.automaticMenuTranslationEnabled && !menuOptions.usesConfiguredMenus && !reading)
     }
     private func currentMenuContext() -> MenuContext? {
         guard let ticket = currentMenu.ticket else { return nil }
@@ -947,7 +948,7 @@ final class FramePipeline {
         guard reading else { return }
         SessionReportRecorder.shared.event("document.finished",token:diagnosticToken,fields:["reason":message == "القراءة مغلقة" ? "closed_or_cancelled" : "failure_or_interruption","completed":String(metrics.documentCompleted),"total":String(metrics.documentTotal)])
         reading = false; captureRequested = false
-        spatial.setEnabled(!menuOptions.usesConfiguredMenus && !currentMenu.active)
+        spatial.setEnabled(menuOptions.automaticMenuTranslationEnabled && !menuOptions.usesConfiguredMenus && !currentMenu.active)
         let ticket = readingTicket
         publish(TVProtocol.envelope("document_hide"))
         DispatchQueue.main.async { self.onReading?(ticket,false,[],message) }

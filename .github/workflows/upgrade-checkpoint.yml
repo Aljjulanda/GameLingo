@@ -32,7 +32,7 @@ jobs:
       - run: gradle -p android-tv --console plain :app:testDebugUnitTest :app:assembleRelease
       - uses: actions/upload-artifact@v7
         with:
-          name: GameLingo-TV-0.6.0-unsigned-APK
+          name: GameLingo-TV-0.6.1-unsigned-APK
           path: android-tv/app/build/outputs/apk/release/app-release-unsigned.apk
       - uses: actions/upload-artifact@v7
         if: always()
