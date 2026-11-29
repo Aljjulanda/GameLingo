@@ -1,5 +1,5 @@
 {
-  "scope": "Fix the diagnostics export test compilation blocker only; application behavior and build 17 unchanged",
+  "scope": "Diagnostics native test fixes only; application behavior and build 17 unchanged",
   "failed_source_commit": "1f2b04c843ed1939fedbd663e3fcf67457a5faea",
   "observed_runs": {
     "core_tv": {
@@ -19,7 +19,7 @@
     }
   },
   "correction": "Replace XCTAssertNoThrow(try response.get()) inside the export callback with an explicit Result switch and XCTFail on failure. Preserve the assertion and callback's non-throwing signature.",
-  "native_revalidation": "pending; the next push starts CI and is an immediate stop boundary under AGENTS.md",
+  "native_revalidation": "Pending for the heartbeat-aware fixture; the next push starts CI and requires an immediate stop.",
   "release_published": false,
   "physical_device_validation": "not_run",
   "portable_revalidation": {
@@ -29,5 +29,30 @@
     "changed_swift_test_parse": "passed; not native type checking",
     "diff_check": "passed",
     "preserved_user_file_hashes": "unchanged"
+  },
+  "second_attempt": {
+    "source_commit": "9a3caf4a8569755d4a8f3a06451b50767ea50f83",
+    "core_tv_run": {
+      "url": "https://github.com/Aljjulanda/GameLingo/actions/runs/46251417450",
+      "conclusion": "success"
+    },
+    "ios_run": {
+      "url": "https://github.com/Aljjulanda/GameLingo/actions/runs/46251417473",
+      "conclusion": "failure",
+      "archive": "success",
+      "native_export_test": "passed",
+      "native_tests_total": 85,
+      "native_tests_skipped": 6,
+      "failed_case": "AppleIntegrationTests.testDiagnosticCorrelationAcrossAuthenticatedWSS",
+      "confirmed_failure": "The fixture read heartbeat as diagnostic_begin, then diagnostic_begin as diagnostic_poll, because it assumed fixed message positions."
+    },
+    "correction": "Read and verify each expected handshake/diagnostic type; skip only known heartbeat messages within an eight-message budget; continue to verify diagnostic IDs, transport session, request correlation, event ID and clock bounds. No application or protocol behavior changed.",
+    "pre_push_checks": {
+      "diagnostic_portable_tests_passed": 7,
+      "source_validation": "passed",
+      "changed_swift_fixture_parse": "passed; not native type checking",
+      "diff_check": "passed",
+      "preserved_user_files": "hashes unchanged"
+    }
   }
 }

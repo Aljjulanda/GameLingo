@@ -678,7 +678,7 @@ final class AppleIntegrationTests: XCTestCase {
         XCTAssertTrue(decoder.decode(data))
         wait(for:[decoded],timeout:10)
     }
-    /// Authored, unrun: production phone WSS plus a bounded synthetic receiver response.
+    /// Production phone WSS plus a bounded synthetic receiver response, including heartbeat interleaving.
     /// The Android DiagnosticsRunner separately drives production Receiver/Canvas on a physical TV.
     func testDiagnosticCorrelationAcrossAuthenticatedWSS() async throws {
         let hub = TVHub(testingLoopback:true)
@@ -691,12 +691,22 @@ final class AppleIntegrationTests: XCTestCase {
         let session = URLSession(configuration:.ephemeral,delegate:FingerprintTrust(prefix:String(code.prefix(12))),delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         let socket = session.webSocketTask(with:URL(string:"wss://127.0.0.1:38443/")!); socket.resume()
-        func receive() async throws -> [String:Any] {
-            switch try await socket.receive() {
-            case .string(let text): return try TVProtocol.decode(Data(text.utf8))
-            case .data(let data): return try TVProtocol.decode(data)
-            @unknown default: throw LingoError.invalid("Unexpected fixture message")
+        func receive(expected: String) async throws -> [String:Any] {
+            for _ in 0..<8 {
+                let message: [String:Any]
+                switch try await socket.receive() {
+                case .string(let text): message = try TVProtocol.decode(Data(text.utf8))
+                case .data(let data): message = try TVProtocol.decode(data)
+                @unknown default: throw LingoError.invalid("Unexpected fixture message")
+                }
+                if message["type"] as? String == expected { return message }
+                // Backpressure defers diagnostics to the existing heartbeat. Ignore
+                // only that known interleaving; unrelated protocol messages still fail.
+                guard message["type"] as? String == "heartbeat" else {
+                    throw LingoError.invalid("Unexpected message while awaiting fixture \(expected)")
+                }
             }
+            throw LingoError.invalid("Fixture message budget exhausted awaiting \(expected)")
         }
         let id = SessionReportRecorder.shared.start(metadata:["fixture":"synthetic WSS telemetry, not physical evidence"])
         let received = expectation(description:"correlated snapshot admitted")
@@ -704,9 +714,13 @@ final class AppleIntegrationTests: XCTestCase {
         hub.beginDiagnostics(id)
         let hello = TVProtocol.envelope("pair",fields:["pin":String(code.suffix(6)),"features":["diagnostics_v1"],"capability_revision":1])
         try await socket.send(.data(TVProtocol.encode(hello)))
-        _ = try await receive(); _ = try await receive(); _ = try await receive()
-        let begin = try await receive(), poll = try await receive()
+        _ = try await receive(expected:"paired")
+        let connected = try await receive(expected:"connection_status")
+        _ = try await receive(expected:"settings_sync")
+        let begin = try await receive(expected:"diagnostic_begin"), poll = try await receive(expected:"diagnostic_poll")
         XCTAssertEqual(begin["diagnostic_id"] as? String,id)
+        XCTAssertEqual(begin["session"] as? String,connected["session"] as? String)
+        XCTAssertEqual(poll["diagnostic_id"] as? String,id)
         XCTAssertEqual(poll["type"] as? String,"diagnostic_poll")
         let response = TVProtocol.envelope("diagnostic_snapshot",fields:["schema":1,"diagnostic_id":id,"request_id":try XCTUnwrap(poll["request_id"]),"uptime_ms":1000.0,"process_id":"fixture-process","events":[["seq":1,"uptime_ms":900.0,"stage":"subtitle.draw_callback","id":"fixture-job"]],"counters":["subtitle.draw_callback":1]])
         try await socket.send(.data(TVProtocol.encode(response)))
