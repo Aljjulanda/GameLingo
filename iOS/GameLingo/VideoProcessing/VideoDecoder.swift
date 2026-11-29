@@ -17,6 +17,7 @@ final class VideoDecoder: @unchecked Sendable {
         let lastOutputNanoseconds: UInt64
     }
 
+    private let diagnosticToken = SessionReportRecorder.shared.token
     private let codec: CMVideoCodecType
     private let decodeQueue = DispatchQueue(label: "com.mb14ck22.tpplay.video-decode", qos: .userInteractive, autoreleaseFrequency:.workItem)
     private let diagnosticLock = NSLock()
@@ -69,6 +70,7 @@ final class VideoDecoder: @unchecked Sendable {
         diagnosticLock.unlock()
 
         if rejectFrame {
+            SessionReportRecorder.shared.event("decoder.compressed_queue_overflow",token:diagnosticToken)
             // Returning false lets Chiaki request one IDR. Mark the decoder as
             // recovering here, but do not also invoke the Swift recovery
             // callback or the same overflow produces two reliable IDR requests.
@@ -84,6 +86,7 @@ final class VideoDecoder: @unchecked Sendable {
             queuedFrames = max(0, queuedFrames - 1)
             diagnosticLock.unlock()
             if !accepted {
+                SessionReportRecorder.shared.event("decoder.rejected_frame",token:diagnosticToken)
                 signalRecoveryNeeded("VideoToolbox rejected frame")
             }
         }

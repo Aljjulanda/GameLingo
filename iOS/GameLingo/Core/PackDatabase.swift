@@ -215,21 +215,31 @@ final class PackDatabase {
         if blocked { return PackMatch(text:nil,kind:.unsupported) }
         return PackMatch(text:values.first,kind:kind)
     }
-    func lookup(_ source: String, category: String, quality: PackQualityOptions = PackQualityOptions()) throws -> PackMatch {
+    func lookup(_ source: String, category: String, quality: PackQualityOptions = PackQualityOptions(), diagnosticToken: String? = nil, diagnosticJob: String? = nil) throws -> PackMatch {
+        func observedQuery(_ statement: OpaquePointer, key: String, category: String, kind: PackMatch.Kind, profile: Int) throws -> PackMatch {
+            let began = ProcessInfo.processInfo.systemUptime
+            let result = try query(statement,key:key,category:category,kind:kind,profile:profile)
+            let elapsed = (ProcessInfo.processInfo.systemUptime-began)*1000
+            SessionReportRecorder.shared.event("pack.strategy",token:diagnosticToken,fields:["id":diagnosticJob ?? "none","strategy":kind.rawValue,"outcome":result.kind.rawValue,"query_ms":String(elapsed)])
+            return result
+        }
         guard source.count <= 4096, !source.contains("\0"), PackManifest.categories.contains(category) else { return PackMatch(text:nil,kind:.unsupported) }
         let key = quality.key+"/"+category+"/"+source
-        if let result = cache.get(key) { return result }
+        if let result = cache.get(key) { SessionReportRecorder.shared.event("pack.lookup_cache",token:diagnosticToken,fields:["id":diagnosticJob ?? "none","outcome":result.kind.rawValue,"entries":String(cache.values.count)]); return result }
         progress.deadline = ProcessInfo.processInfo.systemUptime+0.05
         let profile = schemaVersion == 2 ? quality.profile : 0
         let exactStatement = profile == 0 ? exact! : qualityStatements[0]
         let normalizedStatement = profile == 0 ? normalized! : qualityStatements[1]
-        var result = try query(exactStatement,key:source,category:category,kind:.exact,profile:profile)
-        if result.kind == .missing { result = try query(normalizedStatement,key:PackLookupKey.normalized(source),category:category,kind:.normalized,profile:profile) }
+        var result = try observedQuery(exactStatement,key:source,category:category,kind:.exact,profile:profile)
+        if result.kind == .missing { result = try observedQuery(normalizedStatement,key:PackLookupKey.normalized(source),category:category,kind:.normalized,profile:profile) }
         if result.kind == .missing, quality.punctuation, schemaVersion == 2 {
             let punctuationKey = PackQualityPolicy.punctuationless(source)
-            if !punctuationKey.isEmpty { result = try query(profile == 0 ? punctuationless! : qualityStatements[2],key:punctuationKey,category:category,kind:.punctuationless,profile:profile) }
+            if !punctuationKey.isEmpty { result = try observedQuery(profile == 0 ? punctuationless! : qualityStatements[2],key:punctuationKey,category:category,kind:.punctuationless,profile:profile) }
         }
-        if result.kind == .missing { result = try indexedCandidates(source,category:category,profile:profile) }
+        if result.kind == .missing {
+            result = try indexedCandidates(source,category:category,profile:profile)
+            SessionReportRecorder.shared.event("pack.strategy",token:diagnosticToken,fields:["id":diagnosticJob ?? "none","strategy":"indexed_ocr_fuzzy","outcome":result.kind.rawValue])
+        }
         cache.put(result,for:key); return result
     }
     private func indexedCandidates(_ source: String, category: String, profile: Int) throws -> PackMatch {

@@ -59,6 +59,7 @@ final class RemotePlayService {
         let now = ProcessInfo.processInfo.systemUptime
         var value = accounting.snapshot(now:now)
         if let health = context?.decoder.healthSnapshot() {
+            SessionReportRecorder.shared.event("decoder.health",token:SessionReportRecorder.shared.token,fields:["input_frames":String(health.inputFrames),"output_frames":String(health.outputFrames),"compressed_queue":String(health.queuedFrames)])
             let clock = DispatchTime.now().uptimeNanoseconds
             if health.lastInputNanoseconds > 0 { value.encodedFrameAge = Double(clock-health.lastInputNanoseconds)/1_000_000_000 }
             if health.lastOutputNanoseconds > 0 { value.decodedFrameAge = Double(clock-health.lastOutputNanoseconds)/1_000_000_000 }

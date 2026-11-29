@@ -137,6 +137,7 @@ final class FramePipeline {
     }
     private var active = false
     private var runID = UUID()
+    private var diagnosticToken: String?
     private var sourceStalled = false
     private var roi = SourceBox.dialogue
     private var mode = PerformanceMode.balanced
@@ -288,14 +289,15 @@ final class FramePipeline {
     private var metricsDropped: UInt64 = 0
     private func isActive() -> Bool { slotLock.lock(); defer { slotLock.unlock() }; return active }
     func start(roi: SourceBox, mode: PerformanceMode, preservingState: Bool = false) {
+        let diagnostic = SessionReportRecorder.shared.token
         queue.async { [self] in
             guard roi.isValid else { return }
-            reset(preservingState:preservingState); self.roi = roi; self.mode = mode; runID = UUID(); lastSample = 0; lastTextChange = 0
+            reset(preservingState:preservingState); diagnosticToken = diagnostic; self.roi = roi; self.mode = mode; runID = UUID(); lastSample = 0; lastTextChange = 0
             if !preservingState { metrics = PipelineMetrics() }
             if !preservingState { translationSamples = LatencySamples(); ocrSamples = LatencySamples() }
             if !preservingState || startedAt == 0 { startedAt = ProcessInfo.processInfo.systemUptime }
             slotLock.lock(); active = true; metricsDropped = 0; slotLock.unlock()
-            spatial.start()
+            spatial.start(diagnosticSession:diagnostic)
             let timer = DispatchSource.makeTimerSource(queue:queue)
             timer.schedule(deadline:.now(),repeating:.milliseconds(50),leeway:.milliseconds(10))
             timer.setEventHandler { [weak self] in self?.sample() }; self.timer = timer; timer.resume()
@@ -371,6 +373,7 @@ final class FramePipeline {
         // An already running inference still owns the single worker until its callback.
     }
     private func sample() {
+        let diagnostic = diagnosticToken
         let now = ProcessInfo.processInfo.systemUptime
         if frameAge >= 1.8 && !sourceStalled {
             sourceStalled = true
@@ -399,7 +402,8 @@ final class FramePipeline {
         guard now-lastSample >= interval else { return }
         slotLock.lock(); let frame = latest; latest = nil; let dropped = metricsDropped; slotLock.unlock()
         guard let (buffer,received,stamp) = frame else { return }
-        guard now-received < 1 else { return }
+        guard now-received < 1 else { SessionReportRecorder.shared.event("frame.stale",token:diagnostic); return }
+        SessionReportRecorder.shared.event("frame.sampled",token:diagnostic,fields:["frame_id":String(stamp),"sample_seq":String(metrics.frames+1),"received_uptime":String(received),"age_ms":String((now-received)*1000),"width":String(CVPixelBufferGetWidth(buffer)),"height":String(CVPixelBufferGetHeight(buffer)),"replaced_latest":String(dropped)],every:120)
         sourceStalled = false
         lastSample = now; metrics.frames &+= 1; metrics.dropped = dropped
         metrics.lastFrameAt = received
@@ -420,11 +424,12 @@ final class FramePipeline {
         // automatic full-frame discovery remains available without setup.
         if !reading && !currentMenu.active {
             spatial.setEnabled(menuIdentity == nil)
-            if menuIdentity == nil { spatial.offer(buffer,now:received) }
+            if menuIdentity == nil { spatial.offer(buffer,now:received,diagnosticSession:diagnostic) }
         }
         if reading {
             if captureRequested {
                 captureRequested = false
+                SessionReportRecorder.shared.event("document.frame_acquired",token:diagnostic,fields:["frame_id":String(stamp),"age_ms":String((now-received)*1000)])
                 do {
                     let paragraphs = try autoreleasepool { try ocr.document(buffer) }
                     guard isActive() else { return }
@@ -433,6 +438,7 @@ final class FramePipeline {
                         finishReading(message:"النص طويل جدًا؛ اعرض المستند على أجزاء أصغر ثم أعد القراءة"); return
                     }
                     let chunks = DocumentText.chunks(paragraphs)
+                    SessionReportRecorder.shared.event("document.ocr_completed",token:diagnostic,fields:["paragraphs":String(paragraphs.count),"chunks":String(chunks.count),"ocr_ms":String(metrics.documentOCRMilliseconds),"sample":SessionReportRecorder.safeText(paragraphs.first ?? "none")])
                     metrics.documentTotal = chunks.count; reportDocumentMetrics()
                     guard !chunks.isEmpty else { finishReading(message:"لم يُعثر على نص إنجليزي واضح"); return }
                     translateDocument(chunks,index:0,translated:[],epoch:runID)
@@ -451,12 +457,13 @@ final class FramePipeline {
         do {
             let names = advanced.speakerNames+","+packSpeakerNames
             let storedNames = quality[.learnNames] ? speakerWords : ""
-            let (_,box) = try autoreleasepool { try ocr.recognize(buffer,roi:roi,knownNames:names+","+storedNames,dictionaryNames:names+","+namesWords) }
+            let (_,box) = try autoreleasepool { try ocr.recognize(buffer,roi:roi,knownNames:names+","+storedNames,dictionaryNames:names+","+namesWords,diagnosticSession:diagnostic) }
             guard isActive() else { return }
             // Suppress confirmed UI before translation, dialogue context or
             // learning ingress. Its own spatial worker owns these observations.
             let isUI = menuReadings.contains(where:{$0.box.contains(box) || box.contains($0.box)}) || spatialRegions.contains(where:{$0.contains(box) || box.contains($0)})
             let content = isUI ? DialogueContent(text:"",speaker:nil) : ocr.content
+            SessionReportRecorder.shared.event("dialogue.classified",token:diagnostic,fields:["frame_id":String(stamp),"classification":isUI ? "ui_suppressed" : content.text.isEmpty ? "empty_or_filtered" : "dialogue_selected","confidence":String(ocr.confidence),"source":SessionReportRecorder.safeText(content.text),"speaker":SessionReportRecorder.safeText(content.speaker ?? "none"),"box":"\(box.x),\(box.y),\(box.w),\(box.h)"],every:16)
             if menuOptions.suggestMenus == true && menuIdentity == nil {
                 menuSuggestion.observe(ocr.menuEvidenceLines,frameAt:received,now:ProcessInfo.processInfo.systemUptime)
             } else { menuSuggestion.clear() }
@@ -506,10 +513,12 @@ final class FramePipeline {
             }
 #endif
             switch tracker.observe(text:content.text,box:box,now:now,frameMilliseconds:stamp,speaker:content.speaker,confidence:ocr.confidence) {
-            case .unchanged: break
+            case .unchanged: SessionReportRecorder.shared.event("dialogue.dedup_unchanged",token:diagnostic,every:64)
             case .gone(let id):
+                SessionReportRecorder.shared.event("dialogue.source_gone",token:diagnostic,fields:["id":id])
                 translator.cancel(); pending = nil; publish(TVProtocol.envelope("subtitle_source_gone",fields:["id":id,"source_generation":Int(tracker.generation)])); lastTextChange = now
             case .dialogue(var job,let previous):
+                SessionReportRecorder.shared.event("dialogue.job_selected",token:diagnostic,fields:["id":job.id,"generation":String(job.generation),"frame_id":String(job.frameMilliseconds),"received_uptime":String(received),"correction":String(job.correction)])
                 job.speakerConfidence = content.speakerConfidence
                 job.engineText = content.engineText; job.cue = content.cue
                 if quality[.learnNames], let speaker = content.speaker, let form = content.labelForm, let namesStore {
@@ -520,10 +529,11 @@ final class FramePipeline {
                 if quality[.learnNames], let speaker = job.speaker { job.speakerArabic = namesByKey[GameName.key(speaker)] }
                 translator.packs?.recordDialogue(job.id)
                 if let previous { publish(TVProtocol.envelope("subtitle_source_gone",fields:["id":previous,"source_generation":Int(job.generation-1)])) }
-                guard stability.shouldPublish(job) else { memory.observe(job,now:now); break }
+                guard stability.shouldPublish(job) else { SessionReportRecorder.shared.event("dialogue.dedup_withheld",token:diagnostic,fields:["id":job.id]); memory.observe(job,now:now); break }
                 if !job.correction { translator.cancel() }
                 pendingCapture = capture.active ? ocr.lastLines.map{ CaptureLine(text:$0.text,box:$0.box,confidence:$0.confidence) } : []
                 pendingSegments = capture.active ? ocr.lastSegments.map{ CaptureLine(text:$0.text,box:$0.box,confidence:$0.confidence) } : []
+                if pending != nil { SessionReportRecorder.shared.event("dialogue.pending_replaced",token:diagnostic,fields:["replaced_id":pending?.id ?? "none","new_id":job.id]) }
                 pending = job; lastTextChange = now; submit()
             }
             if !content.text.isEmpty, let current = tracker.current {
@@ -540,6 +550,8 @@ final class FramePipeline {
         } catch { DispatchQueue.main.async { self.onError?(error.localizedDescription) } }
     }
     func requestCurrentMenu(ticket: UUID) {
+        let diagnostic = SessionReportRecorder.shared.token
+        SessionReportRecorder.shared.event("menu.request",token:diagnostic,fields:["ticket":ticket.uuidString])
         translator.cancel()
         queue.async { [self] in
             guard isActive(), !reading else {
@@ -649,6 +661,7 @@ final class FramePipeline {
                     return
                 }
             }
+            SessionReportRecorder.shared.event("menu.observed",token:diagnosticToken,fields:["ticket":ticket.uuidString,"rows":String(lines.count),"width":String(width),"height":String(height),"age_ms":String((finished-verifiedArrival)*1000)],every:8)
             let previous = currentMenu.generation
             // One real OCR read, rebound only to proven identical fresh pixels.
             currentMenu.observe(lines,width:width,height:height,now:verifiedArrival)
@@ -712,6 +725,7 @@ final class FramePipeline {
         }
         guard let data = try? encoder.encode(menuItems), let items = try? JSONSerialization.jsonObject(with:data),
               let styleData = try? encoder.encode(menu.appearance), let appearance = try? JSONSerialization.jsonObject(with:styleData) else { return }
+        SessionReportRecorder.shared.event("menu.offered",token:diagnosticToken,fields:["screen":menu.id,"observed":String(menuReadings.count),"published_items":String(menuItems.count),"pending_worker":String(menuWorking)],every:8)
         publish(TVProtocol.envelope("menu_snapshot",fields:["menu_id":menu.id,"items":items,"appearance":appearance,"lease_ms":1800]))
         menuLastPublished = now
     }
@@ -743,6 +757,9 @@ final class FramePipeline {
     private func submit() {
         guard isActive(), !reading, !translating, let job = pending else { return }
         pending = nil; translating = true
+        let diagnostic = diagnosticToken
+        let diagnosticStarted = ProcessInfo.processInfo.systemUptime
+        SessionReportRecorder.shared.event("dialogue.submit",token:diagnostic,fields:["id":job.id,"frame_id":String(job.frameMilliseconds),"generation":String(job.generation)])
         let epoch = runID
         let contextKey = outputContextKey
         if translationsContextKey != contextKey { translations = BoundedLRU(capacity:8); translationsContextKey = contextKey }
@@ -769,14 +786,19 @@ final class FramePipeline {
         let captureLines = pendingCapture, captureSegments = pendingSegments
         let selection = override != nil && (quality[.measurement] || quality[.provenanceMarker] || capture.active) ? translator.packs?.publication(job.id,origin:override?.origin ?? .rule) : nil
         let completion: (Result<TranslationDecision,Error>,Double) -> Void = { [weak self] result,latency in
+            let callbackAt = ProcessInfo.processInfo.systemUptime
             guard let self else { return }
             self.queue.async {
                 self.translating = false
+                let callbackDelay = (ProcessInfo.processInfo.systemUptime-callbackAt)*1000
+                SessionReportRecorder.shared.event("dialogue.callback",token:diagnostic,fields:["id":job.id,"service_ms":String(latency),"callback_queue_ms":String(callbackDelay),"submit_to_callback_ms":String((callbackAt-diagnosticStarted)*1000)])
+                if !(self.isActive() && epoch == self.runID && self.frameAge < 1.6 && self.tracker.accepts(job)) { SessionReportRecorder.shared.event("dialogue.stale_callback",token:diagnostic,fields:["id":job.id]) }
                 if self.isActive() && epoch == self.runID && self.frameAge < 1.6 && self.tracker.accepts(job) {
-                    if correctionScope != self.correctionSnapshot.scopeKey { self.submit(); return }
+                    if correctionScope != self.correctionSnapshot.scopeKey { SessionReportRecorder.shared.event("dialogue.scope_stale",token:diagnostic,fields:["id":job.id]); self.submit(); return }
                     // An explicit edit/scope/flag change affects only an unpublished
                     // job. Never replay an already displayed card or reset clocks.
                     if contextKey != self.outputContextKey {
+                        SessionReportRecorder.shared.event("dialogue.retry_context_changed",token:diagnostic,fields:["id":job.id])
                         if self.pending == nil { self.pending = job }
                         self.submit(); return
                     }
@@ -821,6 +843,7 @@ final class FramePipeline {
                                 catch { self.capture.stop() }
                                 self.reportCapture()
                             }
+                            SessionReportRecorder.shared.event("dialogue.offered",token:diagnostic,fields:["id":delivered.id,"frame_id":String(delivered.frameMilliseconds),"origin":decision.origin.rawValue,"basis":decision.basis?.rawValue ?? "none","pack":decision.pack ?? "none","fallback":decision.fallback?.rawValue ?? "none","output":SessionReportRecorder.safeText(text),"submit_to_offer_ms":String((ProcessInfo.processInfo.systemUptime-diagnosticStarted)*1000)])
                             self.publish(message)
                             self.metrics.lastTranslationAt = ProcessInfo.processInfo.systemUptime
                             if self.learningConsent,
@@ -834,8 +857,10 @@ final class FramePipeline {
                                 let recent = RecentPublishedLine(id:delivered.id,scope:self.correctionSnapshot.scopeKey,source:correctionSource,target:message["translated"] as? String ?? text,origin:decision.origin)
                                 DispatchQueue.main.async { self.onRecentPublished?(recent,publicationToken) }
                             }
-                        }
-                    case .failure(let error): if !(error is CancellationError) { DispatchQueue.main.async { self.onError?(error.localizedDescription) } }
+                        } else { SessionReportRecorder.shared.event("dialogue.publication_dedup_withheld",token:diagnostic,fields:["id":job.id]) }
+                    case .failure(let error):
+                        SessionReportRecorder.shared.event(error is CancellationError ? "dialogue.cancelled" : "dialogue.failed",token:diagnostic,fields:["id":job.id,"error_code":String((error as NSError).code)])
+                        if !(error is CancellationError) { DispatchQueue.main.async { self.onError?(error.localizedDescription) } }
                     }
                     }
 #if GAMELINGO_TYPEWRITER_RESEARCH
@@ -853,9 +878,11 @@ final class FramePipeline {
             if decision.origin != .reuse { decision.game = selection?.game; decision.pack = selection?.pack }
             if quality[.measurement] { translator.packs?.recordAttempt(decision.origin,fallback:decision.fallback,game:decision.game,pack:decision.pack) }
             completion(.success(decision),0)
-        } else { translator.translateDetailed(engineInput,eventID:job.id,completion:completion) }
+        } else { translator.translateDetailed(engineInput,eventID:job.id,diagnosticSession:diagnostic,completion:completion) }
     }
     func requestReading(ticket: UUID) {
+        let diagnostic = SessionReportRecorder.shared.token
+        SessionReportRecorder.shared.event("document.pipeline_received",token:diagnostic,fields:["ticket":ticket.uuidString])
         translator.cancel()
         queue.async { [self] in
             finishCurrentMenu("انتقلت إلى قراءة النص")
@@ -874,16 +901,19 @@ final class FramePipeline {
             let epoch = runID
             queue.asyncAfter(deadline:.now()+6) { [weak self] in
                 guard let self, self.runID == epoch, self.captureRequested else { return }
+                SessionReportRecorder.shared.event("document.frame_timeout",token:diagnostic,fields:["ticket":ticket.uuidString])
                 self.finishReading(message:"لم يصل إطار PS5 جديد؛ تحقق من البث")
             }
         }
     }
     private func translateDocument(_ chunks: [String], index: Int, translated: [String], epoch: UUID) {
-        guard isActive(), reading, runID == epoch else { return }
+        let diagnostic = diagnosticToken
+        guard isActive(), reading, runID == epoch else { SessionReportRecorder.shared.event("document.stale_or_cancelled",token:diagnostic); return }
         guard index < chunks.count else {
             let pages = DocumentText.pages(translated)
             guard !pages.isEmpty else { finishReading(message:"النص المترجم طويل جدًا؛ اقرأ المستند على أجزاء"); return }
             let ticket = readingTicket
+            SessionReportRecorder.shared.event("document.pages_ready",token:diagnostic,fields:["pages":String(pages.count)])
             metrics.documentMilliseconds = (ProcessInfo.processInfo.systemUptime-documentStarted)*1000; reportDocumentMetrics()
             DispatchQueue.main.async { self.onReading?(ticket,true,pages,"القراءة جاهزة · \(pages.count) صفحات") }
             return
@@ -892,6 +922,7 @@ final class FramePipeline {
             guard let self else { return }
             self.queue.async {
                 guard self.isActive(), self.reading, self.runID == epoch else { return }
+                SessionReportRecorder.shared.event("document.chunk_completed",token:diagnostic,fields:["chunk":String(index),"service_ms":String(latency)])
                 self.metrics.documentTranslationMilliseconds += latency; self.metrics.documentCompleted = index+1
                 if index+1 == chunks.count || ProcessInfo.processInfo.systemUptime-self.lastMetrics >= 0.25 { self.reportDocumentMetrics() }
                 switch result {
@@ -914,6 +945,7 @@ final class FramePipeline {
     }
     private func finishReading(message: String = "القراءة مغلقة") {
         guard reading else { return }
+        SessionReportRecorder.shared.event("document.finished",token:diagnosticToken,fields:["reason":message == "القراءة مغلقة" ? "closed_or_cancelled" : "failure_or_interruption","completed":String(metrics.documentCompleted),"total":String(metrics.documentTotal)])
         reading = false; captureRequested = false
         spatial.setEnabled(!menuOptions.usesConfiguredMenus && !currentMenu.active)
         let ticket = readingTicket

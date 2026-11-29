@@ -52,7 +52,7 @@ object Pairing {
     }
 }
 
-class Receiver(context: Context, private val render: (JSONObject?) -> Unit, private val status: (String) -> Unit) {
+class Receiver(private val context: Context, private val render: (JSONObject?) -> Unit, private val status: (String) -> Unit) {
     private val contextWidth = context.resources.displayMetrics.widthPixels
     private val contextHeight = context.resources.displayMetrics.heightPixels
     private val prefs = context.getSharedPreferences("overlay", Context.MODE_PRIVATE)
@@ -84,7 +84,12 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
             connect()
         }
     }
+    private fun applyDiagnostic(message: JSONObject) {
+        SessionDiagnostics.event("receiver.accepted." + message.optString("type"), message.optString("id", message.optString("menu_id")), mapOf("wire_seq" to message.optLong("seq").toString()))
+        render(message)
+    }
     fun acknowledge(id: String, renderedTrace: String? = null) {
+        SessionDiagnostics.event("subtitle.draw_callback", id)
         if (displayAcknowledgement && session.isNotEmpty()) {
             val ack=JSONObject().put("v",1).put("type","subtitle_ack").put("id",id)
             if(renderedTrace != null && renderedTrace.length <= 1024) ack.put("render_signature",renderedTrace)
@@ -92,6 +97,7 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
         }
     }
     private fun diagnostic(code: String, text: String, show: Boolean = true) {
+        SessionDiagnostics.event("connection.$code")
         val line = "${System.currentTimeMillis()} [$code] $text"
         val old = prefs.getString("connection_diagnostics", "") ?: ""
         prefs.edit().putString("connection_diagnostics", (old.lines().filter { it.isNotEmpty() } + line).takeLast(60).joinToString("\n")).apply()
@@ -162,6 +168,17 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
                     require(text.length <= 16384)
                     val m = JSONObject(text); require(m.getInt("v") == 1)
                     when (m.getString("type")) {
+                        "diagnostic_begin" -> {
+                            if (session.isNotEmpty() && m.optString("session") == session && m.optInt("schema") == 1) {
+                                SessionDiagnostics.begin(m.getString("diagnostic_id"))
+                            }
+                        }
+                        "diagnostic_poll" -> {
+                            if (session.isNotEmpty() && m.optString("session") == session && m.optInt("schema") == 1) {
+                                try { SessionDiagnostics.snapshot(context, m)?.let { ws.send(it.toString()) } }
+                                catch (_: Exception) { SessionDiagnostics.event("snapshot.unavailable") }
+                            }
+                        }
                         "paired" -> {
                             require(pin.isNotEmpty())
                             val token = m.getString("token"); require(token.length in 32..128)
@@ -187,14 +204,14 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
                         "subtitle_show", "subtitle_update", "subtitle_hide", "subtitle_clear", "subtitle_source_gone", "subtitle_source_present", "context_show", "context_present", "context_clear" -> {
                             if (session.isEmpty() || m.optString("session") != session || m.getLong("seq") <= sequence) return@onMain
                             sequence = m.getLong("seq")
-                            if (m.getString("type") in listOf("subtitle_clear","subtitle_hide")) { render(m); return@onMain }
-                            if(m.getString("type")=="subtitle_source_gone") { render(m); return@onMain }
-                            if(m.getString("type")=="subtitle_source_present") { require(m.getString("id").length in 1..160 && m.getLong("source_generation")>=0);render(m);return@onMain }
-                            if(m.getString("type").startsWith("context_")) { render(m); return@onMain }
+                            if (m.getString("type") in listOf("subtitle_clear","subtitle_hide")) { applyDiagnostic(m); return@onMain }
+                            if(m.getString("type")=="subtitle_source_gone") { applyDiagnostic(m); return@onMain }
+                            if(m.getString("type")=="subtitle_source_present") { require(m.getString("id").length in 1..160 && m.getLong("source_generation")>=0);applyDiagnostic(m);return@onMain }
+                            if(m.getString("type").startsWith("context_")) { applyDiagnostic(m); return@onMain }
                             val left = m.optLong("expires_at",Long.MAX_VALUE) - (serverTime + SystemClock.elapsedRealtime() - syncTime)
-                            if (left <= 0) return@onMain
+                            if (left <= 0) { SessionDiagnostics.event("receiver.expired_before_apply", m.optString("id")); return@onMain }
                             require(m.getString("translated").length <= 2400 && m.getString("target_lang") == "ar")
-                            render(m)
+                            applyDiagnostic(m)
                         }
                         "settings_sync", "subtitle_style_update", "subtitle_position_update", "subtitle_timing_update",
                         "subtitle_preview_show", "subtitle_preview_hide" -> {
@@ -216,12 +233,12 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
                                 },180)
 
                             }
-                            render(m)
+                            applyDiagnostic(m)
                         }
                         "heartbeat" -> { serverTime = m.getLong("time_ms"); syncTime = SystemClock.elapsedRealtime() }
                         "menu_snapshot", "menu_clear", "roi_edit_start", "roi_edit_end" -> {
                             if(session.isEmpty() || m.optString("session")!=session || m.getLong("seq")<=sequence) return@onMain
-                            sequence=m.getLong("seq"); render(m)
+                            sequence=m.getLong("seq"); applyDiagnostic(m)
                             if(spatialAcknowledgement && m.optString("type")=="menu_snapshot" && m.optBoolean("spatial")) {
                                 ws.send(JSONObject().put("v",1).put("type","spatial_ack").put("session",session)
                                     .put("seq",sequence).put("menu_id",m.getString("menu_id")).toString())
@@ -234,7 +251,7 @@ class Receiver(context: Context, private val render: (JSONObject?) -> Unit, priv
                                 require(m.getString("translated").length in 1..2400)
                                 require(m.getInt("page") in 1..64 && m.getInt("pages") in 1..64 && m.getInt("page")<=m.getInt("pages"))
                             }
-                            render(m)
+                            applyDiagnostic(m)
                         }
                         "error" -> { render(null); diagnostic("server.error", "رفض المصدر الطلب") }
                     }

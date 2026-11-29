@@ -7,6 +7,7 @@ struct InstalledControlInfo {
     let controlBuild: String?
     var iconName: String?
     var iconPNGCount = 0
+    var controlVersion: String? = nil
     var versionsMatch: Bool? {
         guard let appBuild, let controlBuild else { return nil }
         return appBuild == controlBuild
@@ -28,6 +29,7 @@ struct InstalledControlInfo {
         let resources = (try? FileManager.default.contentsOfDirectory(at:appURL,includingPropertiesForKeys:nil)) ?? []
         return InstalledControlInfo(appVersion:version,appBuild:build,controlBuild:control?["CFBundleVersion"] as? String,
                                     iconName:primary?["CFBundleIconName"] as? String,
-                                    iconPNGCount:resources.filter{$0.pathExtension == "png" && $0.lastPathComponent.hasPrefix("AppIcon")}.count)
+                                    iconPNGCount:resources.filter{$0.pathExtension == "png" && $0.lastPathComponent.hasPrefix("AppIcon")}.count,
+                                    controlVersion:control?["CFBundleShortVersionString"] as? String)
     }
 }

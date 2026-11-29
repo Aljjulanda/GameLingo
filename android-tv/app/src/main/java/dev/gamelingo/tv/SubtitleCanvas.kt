@@ -20,6 +20,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
     private val traceRequested = java.util.LinkedHashSet<String>()
     private val acknowledged=java.util.LinkedHashSet<String>()
     private var document:JSONObject?=null
+    private var diagnosticDocumentSequence = -1L
     var measuredDocument:RectF?=null;private set
     val state = SubtitleState()
     var measuredBoxes: List<Pair<Float,Float>> = emptyList(); private set
@@ -48,6 +49,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
             val now=SystemClock.elapsedRealtime()
             val before=state.entries.size
             state.expire(now); invalidate()
+            if (before != state.entries.size) SessionDiagnostics.event("subtitle.expired", fields=mapOf("active" to state.entries.size.toString()))
             if(before!=state.entries.size) android.util.Log.i("GameLingoExpiry","active="+state.entries.size)
             if (state.entries.isNotEmpty() || pending.isNotEmpty() || contextUntil>now || menus.until>now) {
                 val deadline=listOfNotNull(state.entries.minOfOrNull { it.until-n("fade_ms",200.0).toLong() },
@@ -58,7 +60,8 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
     }
     fun message(message: JSONObject?) {
         val now=SystemClock.elapsedRealtime()
-        if (message==null) { state.clear(); pending.clear();decorations.clear();contextLabel=null;contextUntil=0;document=null;menus.clear();regionEditor.end();onEditingChanged?.invoke(false); invalidate(); return }
+        if (message != null) SessionDiagnostics.event("canvas.message", message.optString("id"), mapOf("queue" to pending.size.toString(), "active" to state.entries.size.toString()))
+        if (message==null) { SessionDiagnostics.event("canvas.connection_clear"); state.clear(); pending.clear();decorations.clear();contextLabel=null;contextUntil=0;document=null;menus.clear();regionEditor.end();onEditingChanged?.invoke(false); invalidate(); return }
         if(message.has("settings")) style=message.getJSONObject("settings")
         when(message.optString("type")) {
             "menu_snapshot" -> { menus.apply(message,now);removeCallbacks(tick);post(tick);invalidate() }
@@ -70,7 +73,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
                 document=message;state.clear();pending.clear();decorations.clear();contextLabel=null;contextUntil=0
                 removeCallbacks(tick);invalidate()
             }
-            "document_hide" -> { document=null;invalidate() }
+            "document_hide" -> { SessionDiagnostics.event("document.cleared"); document=null;invalidate() }
             "context_clear" -> { contextLabel=null;contextUntil=0;invalidate() }
             "context_show" -> {
                 if(message.optString("translated").length !in 1..200) return
@@ -116,7 +119,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
                 while(pending.size>3) pending.removeFirst()
                 removeCallbacks(tick); post(tick)
             }
-            "subtitle_clear", "subtitle_hide" -> { state.clear();pending.clear();decorations.clear();contextLabel=null;contextUntil=0;document=null; invalidate() }
+            "subtitle_clear", "subtitle_hide" -> { SessionDiagnostics.event("subtitle.cleared"); state.clear();pending.clear();decorations.clear();contextLabel=null;contextUntil=0;document=null; invalidate() }
         }
     }
     override fun onDetachedFromWindow() { removeCallbacks(tick); super.onDetachedFromWindow() }
@@ -260,6 +263,10 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
         canvas.translate(panel.left+padding,panel.top+58);body.draw(canvas);canvas.restore()
         val footer="${message.optInt("page",1)} / ${message.optInt("pages",1)}"
         canvas.drawText(footer,panel.centerX()-heading.measureText(footer)/2,panel.bottom-16,heading)
+        if (diagnosticDocumentSequence != message.optLong("seq")) {
+            diagnosticDocumentSequence = message.optLong("seq")
+            SessionDiagnostics.event("document.draw_callback", fields=mapOf("page" to message.optInt("page").toString(), "pages" to message.optInt("pages").toString(), "width" to width.toString(), "height" to height.toString()))
+        }
     }
     private fun drawContext(canvas: Canvas, now: Long) {
         measuredContext=null

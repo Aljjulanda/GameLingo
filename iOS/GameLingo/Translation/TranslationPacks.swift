@@ -208,7 +208,8 @@ final class TranslationPackStore {
         lookupDetailed(source,category:category,eventID:eventID).text
     }
     func lookupDetailed(_ source: String, category: String, eventID: String?) -> PackLookupOutcome {
-        queue.sync { [self] in
+        let diagnostic = SessionReportRecorder.shared.token
+        return queue.sync { [self] in
             if category == "dialogue", let eventID, eventIDs.get(eventID) == nil { eventIDs.put(true,for:eventID); metrics.dialogueEvents += 1 }
             var outcome = PackLookupOutcome(game:state.registry.selectedGame,
                 pack:state.loaded ? state.registry.packs.first{$0.manifest.gameId == state.registry.selectedGame && $0.enabled}?.id : nil)
@@ -216,7 +217,7 @@ final class TranslationPackStore {
             let start = ProcessInfo.processInfo.systemUptime; metrics.lookups += 1
             defer { let ms = (ProcessInfo.processInfo.systemUptime-start)*1000; metrics.lookupTotal += ms; metrics.samples.record(ms) }
             do {
-                let result = try database.lookup(source,category:category,quality:quality)
+                let result = try database.lookup(source,category:category,quality:quality,diagnosticToken:diagnostic,diagnosticJob:eventID)
                 if let text = result.text {
                     outcome.ocrReference = result.referenceSource
                     metrics.matches += 1

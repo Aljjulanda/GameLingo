@@ -100,7 +100,9 @@ final class OfflineTranslator {
     func translate(_ text: String, category: String = "dialogue", eventID: String? = nil, completion: @escaping (Result<String,Error>,Double) -> Void) {
         translateDetailed(text,category:category,eventID:eventID) { result,latency in completion(result.map(\.text),latency) }
     }
-    func translateDetailed(_ text: String, category: String = "dialogue", eventID: String? = nil, completion: @escaping (Result<TranslationDecision,Error>,Double) -> Void) {
+    func translateDetailed(_ text: String, category: String = "dialogue", eventID: String? = nil, diagnosticSession: String? = nil, completion: @escaping (Result<TranslationDecision,Error>,Double) -> Void) {
+        let diagnostic = diagnosticSession ?? SessionReportRecorder.shared.token
+        let enqueued = ProcessInfo.processInfo.systemUptime
         lock.lock(); let generation = cancellationGeneration; lock.unlock()
         queue.async { [self] in
             let start = ProcessInfo.processInfo.systemUptime
@@ -115,6 +117,7 @@ final class OfflineTranslator {
                 let corrected = category == "dialogue" && (packs == nil || corrections.matches(game:selectedGame)) ? corrections.lookup(text) : nil
                 let selected = corrected != nil ? packs?.publication(eventID ?? "",origin:.userCorrection) : nil
                 let lookup = corrected != nil ? PackLookupOutcome(game:selected?.game,pack:selected?.pack) : packs?.lookupDetailed(text,category:category,eventID:eventID) ?? PackLookupOutcome(fallback:.noDatabase)
+                SessionReportRecorder.shared.event("translation.lookup",token:diagnostic,fields:["id":eventID ?? "none","category":category,"game":lookup.game ?? "none","pack":lookup.pack ?? "none","result":lookup.text == nil ? "miss" : "hit","origin":lookup.origin.rawValue,"fallback":lookup.fallback?.rawValue ?? "none"])
                 let fallback = category == "dialogue" ? lookup.fallback : TranslationFallback.notDialogue
                 func decision(_ value: String, _ origin: TranslationOrigin) -> TranslationDecision {
                     var chosen = TranslationDecision(text:value,origin:origin,fallback:(origin == .argosInference || origin == .argosCache) ? fallback : nil,game:lookup.game,pack:lookup.pack)
@@ -153,8 +156,11 @@ final class OfflineTranslator {
                     func infer(_ input: String) throws -> String {
                         guard isCurrent(generation) else { throw CancellationError() }
                         packs?.recordArgosInference()
+                        let inferenceStart = ProcessInfo.processInfo.systemUptime
+                        defer { SessionReportRecorder.shared.event("translation.native_inference",token:diagnostic,fields:["id":eventID ?? "none","stage_ms":String((ProcessInfo.processInfo.systemUptime-inferenceStart)*1000),"input":SessionReportRecorder.safeText(input)]) }
                         let probe = PipelineProbe.begin(.argos); defer { PipelineProbe.end(probe) }
                         guard isCurrent(generation), let output = current.translate(input,error:&error), !output.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw error ?? LingoError.invalid("الترجمة فارغة") as NSError }
+                        SessionReportRecorder.shared.event("translation.native_output",token:diagnostic,fields:["id":eventID ?? "none","output":SessionReportRecorder.safeText(output),"semantic_authority":"unverified"] )
                         if engineDiagnostics { engineInput = input; rawOutput = output }
                         return output
                     }
@@ -168,7 +174,15 @@ final class OfflineTranslator {
                 }
             } catch { result = .failure(isCurrent(generation) ? error : CancellationError()) }
             let final = isCurrent(generation) ? result : .failure(CancellationError())
-            completion(final,(ProcessInfo.processInfo.systemUptime-start)*1000)
+            let serviceMilliseconds = (ProcessInfo.processInfo.systemUptime-start)*1000
+            var fields = ["id":eventID ?? "none","category":category,"queue_ms":String((start-enqueued)*1000),"service_ms":String(serviceMilliseconds)]
+            switch final {
+            case .success(let decision): fields["outcome"] = "success"; fields["origin"] = decision.origin.rawValue
+            case .failure(let error): fields["outcome"] = error is CancellationError ? "cancelled" : "error"; fields["error_code"] = String((error as NSError).code)
+            }
+            fields["cache_entries"] = String(cache.values.count)
+            SessionReportRecorder.shared.event("translation.completed",token:diagnostic,fields:fields)
+            completion(final,serviceMilliseconds)
         }
     }
     /// Verify the original package before extraction; extract only the five known files.

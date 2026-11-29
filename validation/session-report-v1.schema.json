@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:gamelingo:session-report:1",
+  "title": "GameLingo local session diagnostic report",
+  "type": "object",
+  "required": ["schema", "sessionID", "startedUTC", "startUptime", "state", "metadata", "counters", "events", "resources", "eventEvictions", "resourceEvictions", "sampledOut", "counterKeyDrops", "staleWrites", "lastSequence", "tv", "tvCounters", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": 1},
+    "sessionID": {"type": "string", "maxLength": 64},
+    "startedUTC": {"type": "string", "format": "date-time"},
+    "startUptime": {"type": "number", "minimum": 0},
+    "stoppedUptime": {"type": "number", "minimum": 0},
+    "state": {"enum": ["active", "stopped"]},
+    "metadata": {"type": "object", "maxProperties": 96, "additionalProperties": {"type": "string", "maxLength": 4108}},
+    "counters": {"$ref": "#/$defs/counters"},
+    "tvCounters": {"$ref": "#/$defs/counters"},
+    "eventEvictions": {"$ref": "#/$defs/count"},
+    "resourceEvictions": {"$ref": "#/$defs/count"},
+    "sampledOut": {"$ref": "#/$defs/count"},
+    "counterKeyDrops": {"$ref": "#/$defs/count"},
+    "staleWrites": {"$ref": "#/$defs/count"},
+    "lastSequence": {"$ref": "#/$defs/count"},
+    "tv": {"type": "object", "maxProperties": 34, "required": ["coverage", "reason"], "additionalProperties": {"type": "string", "maxLength": 524}},
+    "summary": {"type": "string", "maxLength": 24000},
+    "events": {"type": "array", "maxItems": 1024, "items": {
+      "type": "object", "required": ["seq", "uptime", "origin", "stage", "fields"], "additionalProperties": false,
+      "properties": {
+        "seq": {"$ref": "#/$defs/count"}, "uptime": {"type": "number", "minimum": 0},
+        "origin": {"type": "string", "maxLength": 40}, "stage": {"type": "string", "maxLength": 80},
+        "fields": {"type": "object", "maxProperties": 12, "additionalProperties": {"type": "string", "maxLength": 524}}
+      }
+    }},
+    "resources": {"type": "array", "maxItems": 2048, "items": {
+      "type": "object", "required": ["uptime", "cpuOneCorePercent", "rssBytes", "active", "charge", "thermal", "queueDepth", "contextEntries"], "additionalProperties": false,
+      "properties": {
+        "uptime": {"type": "number", "minimum": 0}, "cpuOneCorePercent": {"type": "number", "minimum": 0},
+        "rssBytes": {"$ref": "#/$defs/count"}, "battery": {"type": "number", "minimum": 0, "maximum": 1},
+        "active": {"type": "boolean"}, "charge": {"type": "integer"}, "thermal": {"type": "integer"},
+        "queueDepth": {"type": "integer", "minimum": 0}, "contextEntries": {"type": "integer", "minimum": 0}
+      }
+    }}
+  },
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0},
+    "counters": {"type": "object", "maxProperties": 192, "additionalProperties": {"$ref": "#/$defs/count"}}
+  }
+}

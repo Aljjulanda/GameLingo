@@ -164,7 +164,9 @@ final class VisionDialogueOCR {
         }
         return DocumentText.paragraphs(lines)
     }
-    func recognize(_ buffer: CVPixelBuffer, roi: SourceBox, knownNames: String = "", dictionaryNames: String? = nil) throws -> (String,SourceBox) {
+    func recognize(_ buffer: CVPixelBuffer, roi: SourceBox, knownNames: String = "", dictionaryNames: String? = nil, diagnosticSession: String? = nil) throws -> (String,SourceBox) {
+        let diagnostic = diagnosticSession
+        let diagnosticStarted = ProcessInfo.processInfo.systemUptime
         guard roi.isValid else { throw LingoError.invalid("منطقة الحوار غير صالحة") }
         // Vision's ROI is lower-left origin. The shared TV protocol uses top-left origin.
         request.regionOfInterest = strictRegion ? CGRect(x:0,y:0,width:1,height:1) : CGRect(x:roi.x,y:1-roi.y-roi.h,width:roi.w,height:roi.h)
@@ -175,13 +177,14 @@ final class VisionDialogueOCR {
         if strictRegion { try perform(VNImageRequestHandler(cgImage:cropped(buffer,roi:roi),orientation:.up,options:[:]),requests:[request]) }
         else { try perform(VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up,options:[:]),requests:[request]) }
         var lines: [OCRLine] = [], raw: [OCRLine] = []
+        var diagnosticLowConfidence = 0
         for observation in request.results ?? [] {
             guard let candidate = observation.topCandidates(1).first else { continue }
             let b = observation.boundingBox
             if captureLines || qualityTrace || collectMenuEvidence {
                 raw.append(OCRLine(text:candidate.string,box:project(b,roi:roi),confidence:Double(candidate.confidence)))
             }
-            guard candidate.confidence >= 0.2 else { continue }
+            guard candidate.confidence >= 0.2 else { diagnosticLowConfidence += 1; continue }
             // Preserve the original eligibility and glyph-gap segmentation;
             // debug raw observations are recorded before those transformations.
             lines.append(contentsOf:visualLines(candidate,box:b,roi:roi,knownNames:knownNames))
@@ -192,6 +195,7 @@ final class VisionDialogueOCR {
         punctuationTrace = qualityTrace ? SubtitlePresentation.punctuation(raw.map(\.text).joined(separator:" ")) : ""
         if quality[.speakerClassification] || quality[.visionNames] { nameConfidence.observe(lines) }
         let reading = DialogueObservation.resolve(lines,roi:roi,knownNames:knownNames,selector:&selector,quality:quality)
+        SessionReportRecorder.shared.event("ocr.normalized_segmented_selected",token:diagnostic,fields:["observations":String(request.results?.count ?? 0),"segments":String(lines.count),"low_confidence_filtered":String(diagnosticLowConfidence),"selected_characters":String(reading.content.text.count),"confidence":String(reading.confidence),"stage_ms":String((ProcessInfo.processInfo.systemUptime-diagnosticStarted)*1000),"result":reading.content.text.isEmpty ? "empty_or_rejected" : "selected","selected_raw_sample":SessionReportRecorder.safeText(reading.rawText)],every:16)
         confidence = reading.confidence; content = reading.content; separateSpeakerLabel = reading.separateSpeakerLabel
         return (reading.rawText,reading.box)
     }

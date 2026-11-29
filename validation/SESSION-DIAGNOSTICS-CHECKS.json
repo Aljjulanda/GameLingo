@@ -1,0 +1,113 @@
+{
+  "scope": "diagnostics_only_source_changes; no application build started",
+  "branch": "codex/gamelingo-0.6.0",
+  "base_commit": "fa44c674ad06614530515dd99986dc2ba56d409a",
+  "checks": {
+    "new_portable_contract_tests": {
+      "passed": 7
+    },
+    "existing_upgrade_portable_tests": {
+      "passed": 5
+    },
+    "pack_converter_tests": {
+      "passed": 17
+    },
+    "source_validation": {
+      "swift_app_sources": 91,
+      "preserved_platform_files": 43,
+      "status": "passed"
+    },
+    "xcode_project_openstep_parse": "passed",
+    "changed_source_tree_sitter_parse": {
+      "counts": {
+        ".swift": 20,
+        ".kt": 7
+      },
+      "new_errors": [],
+      "baseline_grammar_limitations": [
+        "android-tv/app/src/main/java/dev/gamelingo/tv/MenuOverlay.kt",
+        "android-tv/app/src/main/java/dev/gamelingo/tv/SubtitleCanvas.kt",
+        "iOS/GameLingo/Translation/TranslationPacks.swift"
+      ],
+      "limitation": "Parsing is not native compilation/type checking. Existing grammar limitations are not certified."
+    },
+    "git_diff_check": "passed",
+    "last_execution": "Final source-only verification after instrumentation changes; 7 + 5 + 17 tests passed; source and parser checks passed with the documented baseline grammar limitations."
+  },
+  "native_tests": {
+    "status": "authored_not_run",
+    "reason": "Native tests compile application sources; this chat has no build authorization and requires immediate handoff when any build starts."
+  },
+  "app_builds_started": false,
+  "push_or_remote_workflows": false,
+  "versions_changed": true,
+  "preserved_existing_untracked_files": [
+    "validation/0.6.0-build16-BUILD-VALIDATION.json",
+    "validation/0.6.0-preview.1-RELEASE.json",
+    "validation/0.6.0-preview.1-REPORT.md",
+    "validation/TCL-UPDATE-BUILD15-2026-11-28.json",
+    "validation/TCL-UPDATE-BUILD16-2026-11-29.json"
+  ],
+  "changed_files": [
+    "android-tv/app/build.gradle",
+    "android-tv/app/src/androidTest/java/dev/gamelingo/tv/DiagnosticsRunner.kt",
+    "android-tv/app/src/main/java/dev/gamelingo/tv/MenuOverlay.kt",
+    "android-tv/app/src/main/java/dev/gamelingo/tv/Receiver.kt",
+    "android-tv/app/src/main/java/dev/gamelingo/tv/ReceiverCapabilities.kt",
+    "android-tv/app/src/main/java/dev/gamelingo/tv/SessionDiagnostics.kt",
+    "android-tv/app/src/main/java/dev/gamelingo/tv/SubtitleCanvas.kt",
+    "android-tv/app/src/test/java/dev/gamelingo/tv/SessionDiagnosticsTest.kt",
+    "iOS/CoreTests/SessionDiagnosticsTests.swift",
+    "iOS/GameLingo.xcodeproj/project.pbxproj",
+    "iOS/GameLingo/App/AppModel.swift",
+    "iOS/GameLingo/Core/InstalledControlInfo.swift",
+    "iOS/GameLingo/Core/PackDatabase.swift",
+    "iOS/GameLingo/Core/RuntimeMeasurement.swift",
+    "iOS/GameLingo/Core/SessionControlState.swift",
+    "iOS/GameLingo/Core/SessionDiagnosticsReport.swift",
+    "iOS/GameLingo/Networking/TVHub.swift",
+    "iOS/GameLingo/OCR/VisionDialogueOCR.swift",
+    "iOS/GameLingo/RemotePlay/RemotePlayService.swift",
+    "iOS/GameLingo/Resources/Info.plist",
+    "iOS/GameLingo/Services/SessionReportStore.swift",
+    "iOS/GameLingo/Translation/ImprovementWorker.swift",
+    "iOS/GameLingo/Translation/OfflineTranslator.swift",
+    "iOS/GameLingo/Translation/TranslationPacks.swift",
+    "iOS/GameLingo/VideoProcessing/FramePipeline.swift",
+    "iOS/GameLingo/VideoProcessing/SpatialUIPipeline.swift",
+    "iOS/GameLingo/VideoProcessing/VideoDecoder.swift",
+    "iOS/GameLingo/Views/MainView.swift",
+    "iOS/GameLingoControls/Info.plist",
+    "iOS/GameLingoTests/AppleIntegrationTests.swift",
+    "iOS/GameLingoTests/SessionReportExportTests.swift",
+    "iOS/Scripts/test-session-diagnostics-portable.py",
+    "iOS/Scripts/test-upgrade060-portable.py",
+    "validation/SESSION-DIAGNOSTICS-CHECKS.json",
+    "validation/SESSION-DIAGNOSTICS-DESIGN.md",
+    "validation/SESSION-DIAGNOSTICS-REPORT.md",
+    "validation/session-report-v1.schema.json"
+  ],
+  "changed_file_count": 37,
+  "preserved_files_current_sha256": {
+    "validation/0.6.0-build16-BUILD-VALIDATION.json": "7f7e34115a80552d319bf37bd7137ae02abda74215bd4381839b761bcd0b8f2b",
+    "validation/0.6.0-preview.1-RELEASE.json": "b7d97d2233dc1e5661964d83b2e927ca3fa2a05884b7088d8be63e58108488eb",
+    "validation/0.6.0-preview.1-REPORT.md": "c35cab9188b0529c2bc712e79b09972a3059b87122bf78ecb5d08074b7c23300",
+    "validation/TCL-UPDATE-BUILD15-2026-11-28.json": "224b9c269ceee0f8ca997a7569faa653dc4b1cb412e9f52486a5bb8b683e0963",
+    "validation/TCL-UPDATE-BUILD16-2026-11-29.json": "45eb7fef6cfc66d1fa4fa92632167424f67aeaf58dc953581cef33931620b12f"
+  },
+  "preservation_note": "Pre-existing files were never edited or deleted; final hashes are provided as a future baseline, not claimed as a before/after hash comparison.",
+  "publication_preparation": {
+    "authorization": "Explicit user request to publish after source delivery",
+    "version": "0.6.0",
+    "build": 17,
+    "version_scope": "app, embedded control extension, TV and matching metadata fixture",
+    "build_boundary": "Push automatically starts CI. Stop immediately and do not monitor; actual artifact publication remains pending.",
+    "checks_run_after_build17_metadata": [
+      "7 diagnostic portable tests passed",
+      "5 upgrade metadata tests passed",
+      "source validation passed",
+      "git diff --check passed"
+    ]
+  },
+  "record_context": "Pre-push publication checkpoint after explicit user authorization; subsequent CI is not monitored or certified by this record."
+}

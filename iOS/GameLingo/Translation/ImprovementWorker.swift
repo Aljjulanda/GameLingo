@@ -27,16 +27,24 @@ final class ImprovementWorker {
         self.report(value ? "Automatic local collection · no model training" : "Collection stopped; approved memory retained")
     }; if !value { cancel() } }
     func observe(_ example: ImprovementExample) {
+        let diagnostic = SessionReportRecorder.shared.token
+        SessionReportRecorder.shared.event("learning.ingress",token:diagnostic,fields:["game":example.game,"origin":example.observedOrigin?.rawValue ?? "observation","confidence":String(example.confidence),"evidence_ocr":example.evidence.map{String($0.ocr)} ?? "unknown","observations":String(example.observations),"evidence_observations":example.evidence.map{String($0.observations)} ?? "unknown","trusted_reference":String(example.trustedTarget != nil),"embedded_colons":String(example.source.filter{$0 == ":"}.count),"context_characters":String(example.context.count)],every:16)
+        let contextFlags = ["press ","inventory","ammo","settings"].filter{example.context.lowercased().contains($0)}
+        if (example.source.contains(":") && example.evidence?.speakerName != nil) || !contextFlags.isEmpty || example.confidence < 0.9 {
+            SessionReportRecorder.shared.event("learning.anomaly_candidate",token:diagnostic,fields:["source":SessionReportRecorder.safeText(example.source),"possible_embedded_label":String(example.source.contains(":")),"context_ui_terms":contextFlags.joined(separator:","),"reason":"heuristic_evidence_only_not_policy_change"])
+        }
         // Bound ingress before dispatching, including while disk writes are slow.
-        lock.lock(); guard queued < 16 else { lock.unlock(); return }; queued += 1; lock.unlock()
+        lock.lock(); guard queued < 16 else { lock.unlock(); SessionReportRecorder.shared.event("learning.ingress_dropped",token:diagnostic); return }; queued += 1; lock.unlock()
         queue.async { [self] in
             defer { lock.lock(); queued -= 1; lock.unlock() }
-            guard consent, let store else { return }
+            guard consent, let store else { SessionReportRecorder.shared.event("learning.unavailable",token:diagnostic); return }
             let probe = PipelineProbe.begin(.learning); defer { PipelineProbe.end(probe) }
             // Three real observations plus independent authority are required.
             if let old = store.raw.first(where:{$0.observationKey == example.observationKey}), old.observations >= 3, old.trustedTarget != nil,
                example.authority == nil || example.authority == old.authority { return }
             do {
+                let old = store.raw.first { $0.observationKey == example.observationKey }
+                SessionReportRecorder.shared.event("learning.observation",token:diagnostic,fields:["raw_before":String(store.raw.count),"previous_observations":String(old?.observations ?? 0),"previous_evidence_observations":old?.evidence.map{String($0.observations)} ?? "unknown","same_source_speaker_other_context":String(store.raw.contains{$0.source == example.source && $0.evidence?.speakerName == example.evidence?.speakerName && $0.context != example.context}),"context_is_retrieval_only":"true"],every:16)
                 try store.observe(example,consent:consent,persist:false)
                 if !flushScheduled {
                     flushScheduled = true
@@ -46,6 +54,7 @@ final class ImprovementWorker {
                     }
                 }
                 let count = try store.approveAutomatic()
+                SessionReportRecorder.shared.event("learning.stored",token:diagnostic,fields:["raw_suffix":String(store.raw.count),"approved":String(store.approved.count),"new_approvals":String(count),"ocr_corrections":String(store.corrections.count),"proposals":String(store.proposals.count),"validated_overlap":String(store.raw.filter{($0.evidence?.dialogue ?? 0) >= 0.9 && $0.observations >= 3}.count),"trusted_overlap":String(store.raw.filter{$0.trustedTarget != nil && $0.authority?.hasPrefix("pack-exact:") == true}.count),"unverified_overlap":String(store.raw.filter{$0.candidateTarget != nil && $0.observedOrigin != .packExact}.count)],every:16)
                 if count > 0 { report("تعلم تلقائي محلي · مرجع مستقل معتمد؛ دون تدريب النموذج") }
             } catch { report("تعذر حفظ المثال المحلي؛ لم يُستخدم لتحسين الترجمة") }
         }

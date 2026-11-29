@@ -46,6 +46,91 @@ final class TVHub {
     private var bonjourEnabled = true
     private var lastPong = 0.0
     private var previewActive = false
+    private var diagnosticID: String?
+    private var diagnosticSupported = false
+    private var diagnosticCursor: UInt64 = 0
+    private var diagnosticRequest: UInt64 = 0
+    private var diagnosticPending: (id:UInt64, sent:Double)?
+    private var diagnosticBegan = false
+    private var diagnosticEndedAt: Double?
+    private var diagnosticProcessID: String?
+    var onDiagnosticSnapshot: ((String) -> Void)?
+    func beginDiagnostics(_ id: String) { queue.async { [self] in
+        diagnosticID = id; diagnosticCursor = 0; diagnosticPending = nil; diagnosticBegan = false; diagnosticEndedAt = nil; diagnosticProcessID = nil
+        pollDiagnosticsNow()
+    } }
+    func pollDiagnostics() { queue.async { [self] in pollDiagnosticsNow() } }
+    func endDiagnostics() { queue.async { [self] in diagnosticEndedAt = ProcessInfo.processInfo.systemUptime; pollDiagnosticsNow() } }
+    private func pollDiagnosticsNow() {
+        guard let id = diagnosticID else { return }
+        if let ended = diagnosticEndedAt, ProcessInfo.processInfo.systemUptime-ended > 120 { return }
+        guard authenticated, diagnosticSupported else {
+            SessionReportRecorder.shared.update(token:id,tv:["coverage":"unavailable","reason":authenticated ? "legacy_or_unsupported_tv" : "offline_or_not_authenticated"]); return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let pending = diagnosticPending {
+            if now-pending.sent < 3 { return }
+            SessionReportRecorder.shared.event("tv.snapshot_timeout",token:id)
+            SessionReportRecorder.shared.update(token:id,tv:["coverage":"unavailable","reason":"snapshot_timeout; earlier events retained with timestamps"])
+        }
+        // Diagnostics must not displace gameplay or turn telemetry backpressure into disconnects.
+        guard outbound.count < 2 else { SessionReportRecorder.shared.event("tv.poll_deferred",token:id); return }
+        if !diagnosticBegan {
+            enqueue(TVProtocol.envelope("diagnostic_begin",fields:["session":sequence.session,"diagnostic_id":id,"schema":1]),stamp:false)
+            diagnosticBegan = true
+        }
+        diagnosticRequest &+= 1; diagnosticPending = (diagnosticRequest,now)
+        enqueue(TVProtocol.envelope("diagnostic_poll",fields:["session":sequence.session,"diagnostic_id":id,"schema":1,"request_id":diagnosticRequest,"after":diagnosticCursor]),stamp:false)
+    }
+    private func receiveDiagnostics(_ message: [String:Any]) {
+        guard message["schema"] as? Int == 1, let id = diagnosticID, message["diagnostic_id"] as? String == id,
+              let pending = diagnosticPending, (message["request_id"] as? NSNumber)?.uint64Value == pending.id,
+              let remote = message["uptime_ms"] as? Double, remote.isFinite, remote >= 0,
+              let events = message["events"] as? [[String:Any]], events.count <= 24 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        diagnosticPending = nil
+        let process = message["process_id"] as? String ?? "unknown"
+        if diagnosticProcessID != process {
+            if diagnosticProcessID != nil { SessionReportRecorder.shared.event("tv.process_changed",token:id,fields:["reason":"receiver_process_restart_or_identity_changed"]) }
+            diagnosticCursor = 0; diagnosticProcessID = process
+        }
+        var fields = ["coverage":"observed","reason":"authenticated_snapshot; see timestamp for freshness",
+                      "received_phone_uptime":String(now),"sent_phone_uptime":String(pending.sent),"tv_uptime_ms":String(remote),
+                      "offset_lower_seconds":String(pending.sent-remote/1000),"offset_upper_seconds":String(now-remote/1000),
+                      "offset_definition":"phone uptime minus TV uptime; request bracket, not synchronized latency"]
+        for key in ["version","build","device","os","source_commit","process_id","last_seq","evicted","truncated","java_heap_used_bytes","native_allocated_bytes","cpu_one_core_percent","cpu_interval_ms","capability_revision","features","sampled_out","counter_key_drops"] {
+            if let value = message[key] {
+                let description = value is NSNull ? "unavailable" : String(describing:value)
+                fields[key] = String(description.prefix(500)) + (description.count > 500 ? " [truncated]" : "")
+            }
+        }
+        SessionReportRecorder.shared.update(token:id,tv:fields)
+        if let first = (message["first_retained_seq"] as? NSNumber)?.uint64Value, first > diagnosticCursor+1 {
+            SessionReportRecorder.shared.event("tv.sequence_gap",token:id,fields:["after":String(diagnosticCursor),"first_retained":String(first)])
+        }
+        for event in events {
+            guard let seq = (event["seq"] as? NSNumber)?.uint64Value, seq > diagnosticCursor,
+                  let stage = event["stage"] as? String, stage.range(of:"^[a-zA-Z0-9_.]{1,80}$",options:.regularExpression) != nil,
+                  let uptime = event["uptime_ms"] as? Double, uptime.isFinite, uptime >= 0 else { continue }
+            var detail = ["tv_seq":String(seq),"tv_uptime_ms":String(uptime),"phone_received_uptime":String(now),"process_id":fields["process_id"] ?? "unknown"]
+            if let reference = event["id"] as? String, reference.range(of:"^[a-zA-Z0-9_.-]{0,160}$",options:.regularExpression) != nil { detail["id"] = reference }
+            if let raw = event["fields"] as? [String:String] {
+                for key in ["width","height","items","page","pages","count","queue","active","wire_seq"] { if let value = raw[key], value.range(of:"^[0-9.-]{1,30}$",options:.regularExpression) != nil { detail[key] = value } }
+            }
+            SessionReportRecorder.shared.event(stage,token:id,fields:detail,origin:"tv.receiver",now:uptime/1000)
+            diagnosticCursor = seq
+        }
+        if let counters = message["counters"] as? [String:NSNumber], counters.count <= 64 {
+            var safe: [String:UInt64] = [:]
+            for key in counters.keys.sorted() where key.range(of:"^[a-zA-Z0-9_.]{1,80}$",options:.regularExpression) != nil {
+                if let number = counters[key], number.doubleValue >= 0 { safe[key] = number.uint64Value }
+            }
+            SessionReportRecorder.shared.updateTVCounters(token:id,counters:safe)
+        }
+        SessionReportRecorder.shared.event("tv.resource_snapshot",token:id,fields:fields.filter { ["java_heap_used_bytes","native_allocated_bytes","cpu_one_core_percent","cpu_interval_ms","tv_uptime_ms","received_phone_uptime","process_id"].contains($0.key) })
+        DispatchQueue.main.async { self.onDiagnosticSnapshot?(id) }
+        // Repeated batches drain on the existing heartbeat; never loop or wait for TV here.
+    }
     private var settingsWire: [String:Any] {
         var value = settings.wire; value["show_speakers"] = showSpeakers; value["speaker_color"] = speakerColor
         return value
@@ -230,6 +315,8 @@ final class TVHub {
     private func disconnect(_ connection: NWConnection, reason: String? = nil) {
         guard client === connection else { return }
         client = nil; authenticated = false; outbound.removeAll(); sending = false; pendingDisplay.removeAll(); pendingSpatial.removeAll()
+        diagnosticSupported = false; diagnosticPending = nil; diagnosticBegan = false
+        SessionReportRecorder.shared.update(token:diagnosticID,tv:["coverage":"unavailable","reason":"disconnected; previously received events retain their timestamps"])
         heartbeat?.cancel(); heartbeat = nil; connection.cancel()
         diagnostic("connection.closed", reason ?? "التلفزيون غير متصل؛ لا تُعاد الجمل السابقة", show:true)
         // Invalidate pending inference before this queue can authenticate a replacement TV.
@@ -257,11 +344,13 @@ final class TVHub {
                 if !self.authenticated { try self.authenticate(message) }
                 else {
                     switch message["type"] as? String {
+                    case "diagnostic_snapshot": self.receiveDiagnostics(message)
                     case "spatial_ack":
                         guard message["session"] as? String == self.sequence.session,
                               let sequence = message["seq"] as? NSNumber,
                               let id = message["menu_id"] as? String,
                               self.pendingSpatial[sequence.uint64Value] == id else { break }
+                        SessionReportRecorder.shared.event("tv.spatial_ack",token:self.diagnosticID,fields:["id":id,"wire_seq":sequence.stringValue])
                         self.pendingSpatial.removeValue(forKey:sequence.uint64Value)
                         DispatchQueue.main.async { self.onSpatialAck?() }
                     case "roi_edit_request", "roi_edit_result":
@@ -269,6 +358,7 @@ final class TVHub {
                         DispatchQueue.main.async { self.onControl?(message) }
                     case "subtitle_ack":
                         if let id = message["id"] as? String, let frame = self.pendingDisplay.removeValue(forKey:id) {
+                            SessionReportRecorder.shared.event("tv.subtitle_ack",token:self.diagnosticID,fields:["id":id])
                             let elapsed = Self.now()-frame
                             let trace = message["render_signature"] as? String
                             DispatchQueue.main.async {
@@ -316,11 +406,15 @@ final class TVHub {
         authenticated = true
         lastPong = ProcessInfo.processInfo.systemUptime
         let capabilities = TVCapabilities(features:message["features"] as? [String] ?? [],revision:message["capability_revision"] as? Int)
+        diagnosticSupported = capabilities.features.contains("diagnostics_v1")
+        diagnosticBegan = false; diagnosticPending = nil
+        // Cursor survives transport reconnect; a new receiver process explicitly resets it.
         DispatchQueue.main.async { self.onCapabilities?(capabilities.features); self.onCapabilityStatus?(capabilities.reason) }
         stage = "connected"
         diagnostic("auth.ok", "اكتملت المصادقة؛ التلفزيون متصل")
         enqueue(TVProtocol.envelope("connection_status",fields:["state":"connected","session":sequence.session,"time_ms":Self.now(),"capability_revision":TVCapabilities.revision,"capabilities":["subtitle_ack"]+capabilities.features]),stamp:false)
         enqueue(TVProtocol.envelope("settings_sync",fields:["settings":settingsWire]))
+        pollDiagnosticsNow()
         if previewActive { enqueue(TVProtocol.envelope("subtitle_preview_show",fields:["settings":settingsWire])) }
         // Never keep or replay a subtitle across reconnection.
         let timer = DispatchSource.makeTimerSource(queue:queue)
@@ -331,6 +425,7 @@ final class TVHub {
                 self.disconnect(peer,reason:"انتهت مهلة استجابة التلفزيون؛ بانتظار إعادة الاتصال"); return
             }
             self.enqueue(TVProtocol.envelope("heartbeat",fields:["time_ms":Self.now()]))
+            self.pollDiagnosticsNow()
             let ping = NWProtocolWebSocket.Metadata(opcode:.ping)
             ping.setPongHandler(self.queue) { [weak self,weak peer] error in
                 guard let self, let peer, self.client === peer else { return }
@@ -361,7 +456,7 @@ final class TVHub {
         for (x,y) in zip(a,b) { difference |= x ^ y }; return difference == 0
     }
     static func now() -> Int64 { Int64(Date().timeIntervalSince1970*1000) }
-    func publish(_ message: [String:Any]) { queue.async { [self] in if authenticated { enqueue(message) } } }
+    func publish(_ message: [String:Any]) { queue.async { [self] in if authenticated { enqueue(message) } else { SessionReportRecorder.shared.event("tv.send_not_authenticated",token:diagnosticID,fields:["type":message["type"] as? String ?? "unknown"],every:32) } } }
     func prepareQRBootstrap(_ completion: @escaping (Result<(String,String),Error>) -> Void) {
         queue.async { [self] in
             do {
@@ -398,7 +493,7 @@ final class TVHub {
             let wire = stamp ? sequence.stamp(message) : message
             let data = try TVProtocol.encode(wire)
             // A slow TV must not create an unbounded queue or receive stale subtitles.
-            guard outbound.count < 8 else { disconnect(client); return }
+            guard outbound.count < 8 else { SessionReportRecorder.shared.event("tv.outbound_overflow",token:diagnosticID); disconnect(client); return }
             if message["type"] as? String == "menu_snapshot", message["spatial"] as? Bool == true,
                let id = message["menu_id"] as? String, let sequence = wire["seq"] as? UInt64 {
                 if pendingSpatial.count >= 8, let oldest = pendingSpatial.keys.min() { pendingSpatial.removeValue(forKey:oldest) }
@@ -407,6 +502,9 @@ final class TVHub {
             if ["subtitle_show","subtitle_update"].contains(message["type"] as? String ?? ""), let id = message["id"] as? String {
                 if pendingDisplay.count >= 128 { pendingDisplay.removeAll() }
                 if pendingDisplay[id] == nil { pendingDisplay[id] = message["frame_ms"] as? Int64 ?? Self.now() }
+            }
+            if ["subtitle_show","subtitle_update","menu_snapshot","document_show"].contains(message["type"] as? String ?? "") {
+                SessionReportRecorder.shared.event("tv.enqueued",token:diagnosticID,fields:["type":message["type"] as? String ?? "unknown","id":message["id"] as? String ?? message["menu_id"] as? String ?? "none","wire_seq":String(describing:wire["seq"] ?? "unknown"),"queue":String(outbound.count)],every:8)
             }
             outbound.append(data); sendNext()
         } catch { disconnect(client) }

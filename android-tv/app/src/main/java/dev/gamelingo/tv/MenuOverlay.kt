@@ -8,8 +8,10 @@ import org.json.JSONObject
 class MenuOverlay {
     var snapshot: JSONObject? = null; private set
     var until = 0L; private set
+    private var diagnosticDrawnSequence = -1L
     fun clear(id:String?=null) {
         if(id!=null && snapshot?.optString("menu_id")!=id)return
+        if (snapshot != null) SessionDiagnostics.event("menu.cleared", snapshot?.optString("menu_id") ?: "")
         snapshot=null;until=0
     }
     fun apply(message:JSONObject,now:Long) {
@@ -28,7 +30,7 @@ class MenuOverlay {
     }
     fun draw(canvas:Canvas,width:Int,height:Int,now:Long) {
         val value=snapshot ?: return
-        if(now>=until) {clear();return}
+        if(now>=until) {SessionDiagnostics.event("menu.expired", value.optString("menu_id"));clear();return}
         val style=value.getJSONObject("appearance");val items=value.getJSONArray("items")
         if(value.optBoolean("spatial")) { drawSpatial(canvas,width,height,value,style);return }
         val paint=TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -52,7 +54,13 @@ class MenuOverlay {
             if(style.optBoolean("outline",true)) {val saved=paint.color;paint.style=Paint.Style.STROKE;paint.strokeWidth=2f;paint.color=Color.BLACK;layout.draw(canvas);paint.style=Paint.Style.FILL;paint.color=saved}
             if(style.optBoolean("shadow",true)) paint.setShadowLayer(2f,1f,1f,Color.BLACK)
             layout.draw(canvas);paint.clearShadowLayer();canvas.restore()
+            diagnosticDraw(value,width,height)
         }
+    }
+    private fun diagnosticDraw(value:JSONObject,width:Int,height:Int) {
+        if (diagnosticDrawnSequence == value.optLong("seq")) return
+        diagnosticDrawnSequence = value.optLong("seq")
+        SessionDiagnostics.event("menu.draw_callback", value.optString("menu_id"), mapOf("width" to width.toString(), "height" to height.toString(), "count" to "1", "wire_seq" to value.optLong("seq").toString()))
     }
     private fun drawSpatial(canvas:Canvas,width:Int,height:Int,value:JSONObject,style:JSONObject) {
         val aspect=value.optDouble("frame_aspect",16.0/9).coerceIn(0.5,4.0)
@@ -87,6 +95,7 @@ class MenuOverlay {
             canvas.save();canvas.clipRect(bounds);canvas.translate(bounds.left,bounds.top)
             if(style.optBoolean("outline",true)) paint.setShadowLayer(1.5f,0f,0f,Color.BLACK)
             laidOut.draw(canvas);canvas.restore()
+            diagnosticDraw(value,width,height)
         }
     }
 }

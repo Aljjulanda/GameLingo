@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct MainView: View {
@@ -20,6 +21,9 @@ struct MainView: View {
                         Button("إغلاق") { model.showingPackLibrary = false }
                     } }
             }.environmentObject(model)
+        }
+        .sheet(isPresented:$model.sessionReportSharePresented) {
+            if let report = model.sessionReportExport { SessionReportShareSheet(url:report) }
         }
         .alert("GameLingo",isPresented:Binding(get:{ model.errorMessage != nil },set:{ if !$0 { model.errorMessage = nil } })) {
             Button("حسنًا") { model.errorMessage = nil }
@@ -153,7 +157,10 @@ struct PerformanceView: View {
                     metric("ذاكرة العملية RSS",model.residentMegabytes,suffix:"MB")
                     if let used = model.batteryUsed { metric("Battery change (− drain / + charge)",used,suffix:"pp") }
                     Text(model.audioStatus).font(.footnote)
-                    ShareLink(item:model.performanceSnapshot) { Label("مشاركة قياسات الجلسة",systemImage:"square.and.arrow.up") }
+                    Button(model.sessionReportExporting ? "جارٍ تجهيز التقرير…" : "تصدير تقرير الجلسة الموحد") { model.exportSessionReport() }
+                        .disabled(model.sessionReportExporting)
+                    Text("يُجمع تلقائيًا أثناء اللعب ويُحفظ عند الإيقاف. يتضمن أدلة نصية محدودة من اللعبة، ويبيّن صراحةً غياب أدلة التلفزيون. لا يُرفع تلقائيًا.").font(.footnote)
+                    ShareLink(item:model.performanceSnapshot) { Label("مشاركة ملخص القياسات النصي",systemImage:"square.and.arrow.up") }
                     LabeledContent("الشبكة",value:model.networkStatus)
                     LabeledContent("الحالة الحرارية",value:thermalTitle)
                     LabeledContent("الذاكرة المتاحة للعملية",value:String(format:"%.0f MB",Double(model.availableMemory)/1048576))
@@ -184,4 +191,13 @@ struct LegalView: View {
             }.padding()
         }.navigationTitle("المصادر والتراخيص")
     }
+}
+
+/// Export preparation opens the system share sheet in the same user action.
+private struct SessionReportShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems:[url],applicationActivities:nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

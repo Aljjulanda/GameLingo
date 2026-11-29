@@ -10,6 +10,7 @@ final class AppModel: ObservableObject {
     let feedback = SessionFeedbackPresenter()
     @Published var settings = AppSettings.load() {
         didSet {
+            SessionReportRecorder.shared.event("configuration.settings_changed",token:diagnosticToken,fields:["mode":settings.mode.rawValue,"context_enabled":String(settings.advanced.contextEnabled),"context_capacity":String(settings.advanced.contextCapacity)])
             do { try settings.save() } catch { errorMessage = error.localizedDescription }
             pipeline.configure(mode:settings.mode,thermal:ProcessInfo.processInfo.thermalState.rawValue,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
             if oldValue.advanced != settings.advanced { pipeline.configureAdvanced(settings.advanced) }
@@ -19,6 +20,7 @@ final class AppModel: ObservableObject {
     }
     @Published var quality = QualitySettings.load() {
         didSet {
+            SessionReportRecorder.shared.event("configuration.quality_changed",token:diagnosticToken,fields:["flags":quality.outputKey])
             quality.save(); packLibrary.store.configureQuality(PackQualityOptions(quality)); packLibrary.configureQuality(quality); pipeline.configureQuality(quality)
             if oldValue[.measurement] != quality[.measurement] { packLibrary.metrics = HybridMetrics(); packLibrary.store.resetMetrics() }
             if (!oldValue[.learnNames] && quality[.learnNames]) || oldValue[.packLabels] != quality[.packLabels] || oldValue[.packMarkup] != quality[.packMarkup] { refreshPackNamePairs() }
@@ -126,6 +128,7 @@ final class AppModel: ObservableObject {
     private var localMenuID = ""
     @Published var gameOptions = GameOptions() {
         didSet {
+            SessionReportRecorder.shared.event("configuration.game_options_changed",token:diagnosticToken,fields:["destination":gameOptions.destination.rawValue,"menus_enabled":String(gameOptions.menusEnabled),"configured_menus":String(gameOptions.allowedMenus.count)])
             guard !applyingProfile else { return }
             if oldValue.destination != gameOptions.destination {
                 localSubtitles.clear(); hub.publish(TVProtocol.envelope("subtitle_clear"))
@@ -189,8 +192,9 @@ final class AppModel: ObservableObject {
     }
 #endif
     func route(_ message: [String:Any]) {
+        SessionReportRecorder.shared.event("output.route",token:diagnosticToken,fields:["type":message["type"] as? String ?? "unknown","id":message["id"] as? String ?? message["menu_id"] as? String ?? "none","destination":gameOptions.destination.rawValue],every:16)
         let type = message["type"] as? String ?? ""
-        guard running || ["subtitle_clear","document_hide","menu_clear"].contains(type) else { return }
+        guard running || ["subtitle_clear","document_hide","menu_clear"].contains(type) else { SessionReportRecorder.shared.event("output.route_rejected",token:diagnosticToken,fields:["reason":"not_running","type":type]); return }
         if type == "menu_snapshot", let id = message["menu_id"] as? String, id.hasPrefix("current-") {
             guard streamConnected, let ticket = currentMenuTicket, id == "current-"+ticket.uuidString else { return }
         }
@@ -300,6 +304,68 @@ final class AppModel: ObservableObject {
     private var memoryCheckpoints: [String:UInt64] = [:]
     private var peakResident: UInt64 = 0
     private var measurement = RuntimeMeasurement()
+    private var diagnosticToken: String?
+    private var diagnosticStoppedAt: Double?
+    private var lastReportCheckpoint = 0.0
+    @Published var sessionReportExport: URL?
+    @Published var sessionReportExporting = false
+    @Published var sessionReportSharePresented = false
+    func exportSessionReport() {
+        guard !sessionReportExporting else { return }
+        sessionReportExporting = true
+        checkpointDiagnostics()
+        SessionReportStore.shared.export(SessionReportRecorder.shared.snapshot(summary:performanceSnapshot)) { [weak self] result in
+            self?.sessionReportExporting = false
+            switch result {
+            case .success(let url): self?.sessionReportExport = url; self?.sessionReportSharePresented = true
+            case .failure: self?.errorMessage = "تعذر تجهيز تقرير الجلسة؛ التقارير السابقة محفوظة"
+            }
+        }
+    }
+    private func checkpointDiagnostics() {
+        SessionReportRecorder.shared.update(token:diagnosticToken,metadata:["control_receipts":ControlCommandReceipt.diagnosticSummary(since:sessionStarted),"control_receipt_history":ControlCommandReceipt.diagnosticHistory(since:sessionStarted),"snapshot_uptime":String(ProcessInfo.processInfo.systemUptime),"post_stop_seconds":diagnosticStoppedAt.map{String(max(0,ProcessInfo.processInfo.systemUptime-$0))} ?? "not_stopped"])
+        guard let value = SessionReportRecorder.shared.snapshot(summary:performanceSnapshot) else { return }
+        SessionReportStore.shared.checkpoint(value)
+    }
+    private func diagnosticConfiguration() -> [String:String] {
+        var value = SessionDiagnosticIdentity.metadata()
+        value["device"] = UIDevice.current.model
+        var system = utsname(); uname(&system)
+        var machine = system.machine
+        let machineSize = MemoryLayout.size(ofValue:machine)
+        value["hardware"] = withUnsafePointer(to:&machine) { pointer in pointer.withMemoryRebound(to:CChar.self,capacity:machineSize) { String(cString:$0) } }
+        value["game"] = currentGame
+        value["selected_pack_game"] = packLibrary.state.registry.selectedGame ?? "none"
+        let pack = packLibrary.state.registry.packs.first { $0.enabled && $0.manifest.gameId == packLibrary.state.registry.selectedGame }
+        value["active_pack"] = packLibrary.state.loaded ? pack?.id ?? "none" : "none"
+        value["pack_reason"] = packLibrary.state.loaded ? "loaded; see lookup outcomes" : "not_loaded_or_selected"
+        value["verified_alias_target"] = packLibrary.state.registry.aliasMap[currentGame] ?? "none"
+        value["verified_alias_status"] = packLibrary.state.registry.aliasMap[currentGame] == nil ? "not_present; canonical identity unverified" : "existing_explicit_alias; diagnostics_did_not_merge"
+        value["canonical_identity"] = packLibrary.state.registry.aliasMap[currentGame] ?? "unknown"
+        value["model"] = OfflineTranslator.modelID
+        value["model_digest"] = OfflineTranslator.modelDigest
+        value["stream_requested"] = "native preset 720p/30 H264 with auto downgrade; actual negotiation unavailable; sampled dimensions in frame events"
+        value["frame_id_provenance"] = "phone frame_ms wall-clock identifier; sampled sequence and received uptime disambiguate clock jumps"
+        value["context_config"] = "enabled=\(settings.advanced.contextEnabled); capacity=\(settings.advanced.contextCapacity); retrieval data only"
+        value["custom_dictionary_characters"] = String(settings.advanced.speakerNames.count)
+        value["custom_rule_characters"] = String(settings.advanced.terminology.count)
+        value["percentiles"] = "nearest rank ceil(n*0.95)-1 over last <=120 valid nonnegative samples; empty=0 means not observed, not zero latency"
+        value["rss_definition"] = "mach_task_basic_info.resident_size bytes; 0=unavailable; MiB=1048576 bytes; sampled peak only"
+        value["mode"] = settings.mode.rawValue
+        value["destination"] = gameOptions.destination.rawValue
+        value["roi"] = "\(settings.roi.x),\(settings.roi.y),\(settings.roi.w),\(settings.roi.h)"
+        value["menus_enabled"] = String(gameOptions.menusEnabled)
+        value["configured_menu_count"] = String(gameOptions.allowedMenus.count)
+        value["background_audio"] = String(settings.advanced.backgroundAudio)
+        value["low_power"] = String(ProcessInfo.processInfo.isLowPowerModeEnabled)
+        value["legacy_summary_scope"] = "memory checkpoints and stage summaries are process snapshots; events and resources are session-scoped; TV freshness is explicit"
+        value["quality_flags"] = String(decoding:(try? JSONEncoder().encode(quality)) ?? Data(),as:UTF8.self)
+        value["display_settings"] = String(decoding:(try? JSONEncoder().encode(settings.display)) ?? Data(),as:UTF8.self)
+        value["shared_storage"] = SessionControlStore.sharedStorageAvailable ? "observed_available" : "unavailable; extension receipt cannot prove absence of tap"
+        value["profiling"] = "unavailable; external device Instruments required"
+        value["ocr_segmentation_coverage"] = "selected content and counts; full candidate rejection reasoning unavailable"
+        return value
+    }
     private var displayLatency = LatencySamples()
     private var startAfterModelLoad = false
     private var lastStartFailure: String?
@@ -315,7 +381,13 @@ final class AppModel: ObservableObject {
             SessionControlStore.save(phase); lastControlPhase = phase; lastControlWrite = now
         }
         feedback.observe(phase,detail:sessionStatus)
-        if changed, #available(iOS 18.0, *) { ControlCenter.shared.reloadControls(ofKind:SessionControlStore.kind) }
+        if changed {
+            SessionReportRecorder.shared.event("control.coordinator",token:diagnosticToken,fields:["desired":String(policy.wanted),"actual_phase":phase.rawValue,"shared_storage":String(SessionControlStore.sharedStorageAvailable)])
+        }
+        if changed, #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadControls(ofKind:SessionControlStore.kind)
+            SessionReportRecorder.shared.event("control.reload_requested",token:diagnosticToken)
+        }
     }
     func toggleTranslationFromControl() throws {
         try setTranslationFromControl(!(running || startAfterModelLoad))
@@ -328,6 +400,7 @@ final class AppModel: ObservableObject {
         feedback.failure(message)
     }
     func setTranslationFromControl(_ enabled: Bool) throws {
+        SessionReportRecorder.shared.event("control.app_intent_received",token:diagnosticToken,fields:["desired":String(enabled)])
         if !enabled { stop(reason:"أُوقفت من مركز التحكم"); return }
         if startAfterModelLoad || (running && pipelineActive) { syncControl(); return }
         policy.foreground = UIApplication.shared.applicationState != .background
@@ -357,9 +430,9 @@ final class AppModel: ObservableObject {
     var performanceSnapshot: String {
         func age(_ at: Double?) -> String { at.map { NumericInput.format(max(0,ProcessInfo.processInfo.systemUptime-$0))+" s" } ?? "not observed" }
         let values = [
-            "GameLingo 0.5.0 (15)", "Measurement started: \(sessionStarted.formatted())", sessionStatus, audioStatus,
-            "CPU: \(NumericInput.format(cpuPercent))% (100%=one core)", "RSS: \(NumericInput.format(residentMegabytes)) MB", "Thermal: \(thermal.rawValue)",
-            "Translation p95: \(NumericInput.format(metrics.translationP95)) ms", "OCR p95: \(NumericInput.format(metrics.ocrP95)) ms",
+            SessionDiagnosticIdentity.appLabel, "Measurement started: \(sessionStarted.formatted())", sessionStatus, audioStatus,
+            "CPU: \(NumericInput.format(cpuPercent))% (100%=one core)", "RSS: \(NumericInput.format(residentMegabytes)) MiB", "Thermal: \(thermal.rawValue)",
+            "Translation worker service p95 (excludes worker queue/callback delay): \(NumericInput.format(metrics.translationP95)) ms", "Frame sample callback-through-OCR p95 (includes preceding callback work): \(NumericInput.format(metrics.ocrP95)) ms",
             "PS5 native connected: \(streamConnected); encoded age: \(remoteMetrics.encodedFrameAge.map(NumericInput.format) ?? "none"); decoded age: \(remoteMetrics.decodedFrameAge.map(NumericInput.format) ?? "none")",
             "Last processed frame age: \(age(metrics.lastFrameAt)); last OCR age: \(age(metrics.lastOCRAt)); last translation publication age: \(age(metrics.lastTranslationAt))",
             "TV connected: \(tvConnected); destination: \(gameOptions.destination.rawValue)",
@@ -373,14 +446,14 @@ final class AppModel: ObservableObject {
             "Confirmed labels hidden: \(metrics.speakerHidden)", metrics.nameConfidence,
             "Battery end-start percentage points (negative=drain): \(batteryUsed.map(NumericInput.format) ?? "unavailable")",
             measurement.summary, tvCapabilityStatus, PipelineProbe.summary,
-            "Frame-to-TV first-render ACK round trip p95 ms (includes return network transit): \(displayLatency.p95); samples: \(displayLatency.values.count)",
+            "Phone wall-clock frame-to-TV draw ACK round trip p95 ms (includes return transit; wall clock may jump): \(displayLatency.p95); samples: \(displayLatency.values.count)",
             "Spatial receiver-accepted snapshots (not proof of pixels drawn): \(spatialAcknowledgements)",
             "Learned OCR correction attempts/publications: \(metrics.ocrMemoryAttempts)/\(metrics.ocrMemoryPublications)",
             "Control App Group container available: \(SessionControlStore.sharedStorageAvailable)",
-            "Smart Reading: \(NumericInput.format(metrics.documentMilliseconds)) ms, sampled extra RSS \(NumericInput.format(metrics.documentExtraMegabytes)) MB",
+            "Smart Reading: \(NumericInput.format(metrics.documentMilliseconds)) ms, sampled extra whole-process RSS \(NumericInput.format(metrics.documentExtraMegabytes)) MiB",
             "Punctuation stages (logical order, no dialogue): \(metrics.punctuationTrace)",
             "TV actual-render signature: \(tvRenderSignature)", spatialMetrics.summary,
-            "Peak sampled RSS MB: \(Double(peakResident)/1048576)",
+            "Peak sampled RSS MiB: \(Double(peakResident)/1048576)",
             "RSS checkpoints (whole-process bytes, not allocator attribution): \(memoryCheckpoints)",
             "Memory limits: latest CVPixelBuffer <=1; compressed decode queue <=8; translation cache <=256; pack pages <=2 MiB; spatial pages <=1 MiB; learning ingress <=16. Native/Swift/VT/Vision/Chiaki allocator attribution requires device Instruments."
         ]
@@ -389,6 +462,7 @@ final class AppModel: ObservableObject {
     private func recordSession(_ stage: String, _ detail: String, at: Double? = nil) {
         sessionLog.record(stage,detail:detail,now:at ?? ProcessInfo.processInfo.systemUptime,foreground:policy.foreground,network:policy.network,interrupted:policy.interrupted)
         sessionDiagnostics = sessionLog.lines
+        SessionReportRecorder.shared.event(stage,token:diagnosticToken,fields:["foreground":String(policy.foreground),"network":String(policy.network),"audio_interrupted":String(policy.interrupted)],now:at ?? ProcessInfo.processInfo.systemUptime)
     }
 
     func openTranslationPack(_ url: URL) {
@@ -399,7 +473,10 @@ final class AppModel: ObservableObject {
     init(profileRoot: URL? = nil) {
         SessionControlStore.save(.stopped)
         memoryCheckpoints["app.initialized"] = ResourceMonitor.residentBytes()
-        translator.onResource = { [weak self] stage,bytes in self?.memoryCheckpoints[stage] = bytes }
+        translator.onResource = { [weak self] stage,bytes in
+            self?.memoryCheckpoints[stage] = bytes
+            SessionReportRecorder.shared.event("memory.checkpoint",token:self?.diagnosticToken,fields:["stage":stage,"rss_bytes":String(bytes),"scope":"whole_process_not_allocator"])
+        }
         pipeline.onSpatialMetrics = { [weak self] in self?.spatialMetrics = $0 }
         pressureObserver = NotificationCenter.default.addObserver(forName:UIApplication.didReceiveMemoryWarningNotification,object:nil,queue:.main) { [weak self] _ in
             Task { @MainActor in
@@ -623,6 +700,11 @@ final class AppModel: ObservableObject {
         thermal = ProcessInfo.processInfo.thermalState
         measurement.sample(now:now,active:running,rss:usage.residentBytes,cpu:usage.cpu,battery:Double(battery),charge:UIDevice.current.batteryState.rawValue,thermal:thermal.rawValue,processing:streamConnected && pipelineActive)
         batteryUsed = measurement.batteryDelta
+        if let token = diagnosticToken, diagnosticStoppedAt.map({now-$0 <= 120}) ?? true {
+            SessionReportRecorder.shared.resource(DiagnosticResource(uptime:now,cpuOneCorePercent:usage.cpu,battery:battery >= 0 ? Double(battery) : nil,rssBytes:usage.residentBytes,active:running,charge:UIDevice.current.batteryState.rawValue,thermal:thermal.rawValue,queueDepth:metrics.queueDepth,contextEntries:metrics.contextEntries),token:token)
+            SessionReportRecorder.shared.update(token:token,metadata:["post_stop_seconds":diagnosticStoppedAt.map{String(max(0,now-$0))} ?? "not_stopped","control_receipts":ControlCommandReceipt.diagnosticSummary(since:sessionStarted),"final_game":currentGame])
+            if now-lastReportCheckpoint >= 30 { lastReportCheckpoint = now; checkpointDiagnostics() }
+        }
         availableMemory = UInt64(os_proc_available_memory())
         pipeline.configure(mode:settings.mode,thermal:thermal.rawValue,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
         if thermal == .critical && running { stop(reason:"أُوقفت الجلسة بسبب الحرارة"); errorMessage = "أُوقفت الجلسة بسبب الحالة الحرارية الحرجة" }
@@ -679,9 +761,14 @@ final class AppModel: ObservableObject {
             displayedIDs.removeAll(); backgroundDeliveries = 0
             remoteMetrics = RemoteMetrics(); audioInterruptions = 0; networkInterruptions = 0
             sessionLog = SessionDiagnostics(); sessionDiagnostics = []; sessionStarted = Date(); lastSystemSample = ProcessInfo.processInfo.systemUptime
+            diagnosticToken = SessionReportRecorder.shared.start(metadata:diagnosticConfiguration(),now:lastSystemSample)
+            diagnosticStoppedAt = nil; sessionReportExport = nil; lastReportCheckpoint = lastSystemSample
+            hub.beginDiagnostics(diagnosticToken!)
+            resources = ResourceMonitor(); _ = resources.sample()
+            tvRenderSignature = ""; metrics = PipelineMetrics()
             sessionStartedUptime = lastSystemSample
             measurement.start(now:lastSystemSample); peakResident = 0; spatialAcknowledgements = 0; displayLatency = LatencySamples(); PipelineProbe.reset()
-            measurement.sample(now:lastSystemSample,active:true,rss:ResourceMonitor.residentBytes(),cpu:0,battery:Double(UIDevice.current.batteryLevel),charge:UIDevice.current.batteryState.rawValue,thermal:ProcessInfo.processInfo.thermalState.rawValue,processing:false)
+            measurement.sample(now:lastSystemSample,active:true,rss:ResourceMonitor.residentBytes(),cpu:-1,battery:Double(UIDevice.current.batteryLevel),charge:UIDevice.current.batteryState.rawValue,thermal:ProcessInfo.processInfo.thermalState.rawValue,processing:false)
             recordSession("session.start","Counters reset for this user-started session")
             sessionStatus = "جارٍ بدء الجلسة"; recoveryAttempts = 0
             if policy.experimentalAudio { audio.start() }
@@ -695,11 +782,17 @@ final class AppModel: ObservableObject {
             if gameOptions.destination.tvEnabled && !tvListening && !hubStarting { connectTV() }
             UIApplication.shared.isIdleTimerDisabled = policy.foreground
             applyDim()
-        } catch { policy.stop(); endExecutionGrace(); SessionIntentStore.save(false); audio.stop(); syncControl(); reportStartFailure(error.localizedDescription) }
+        } catch {
+            SessionReportRecorder.shared.event("session.start_failed",token:diagnosticToken)
+            SessionReportRecorder.shared.stop(diagnosticToken); diagnosticStoppedAt = ProcessInfo.processInfo.systemUptime; checkpointDiagnostics()
+            policy.stop(); endExecutionGrace(); SessionIntentStore.save(false); audio.stop(); syncControl(); reportStartFailure(error.localizedDescription)
+        }
     }
     func stop(reason: String = "أوقفها المستخدم") {
+        SessionReportRecorder.shared.event("session.stop_requested",token:diagnosticToken,fields:["was_running":String(running)])
         if running {
-            measurement.sample(now:ProcessInfo.processInfo.systemUptime,active:true,rss:ResourceMonitor.residentBytes(),cpu:cpuPercent,battery:Double(UIDevice.current.batteryLevel),charge:UIDevice.current.batteryState.rawValue,thermal:ProcessInfo.processInfo.thermalState.rawValue,processing:streamConnected && pipelineActive)
+            let finalUsage = resources.sample()
+            measurement.sample(now:ProcessInfo.processInfo.systemUptime,active:true,rss:finalUsage.residentBytes,cpu:finalUsage.cpu,battery:Double(UIDevice.current.batteryLevel),charge:UIDevice.current.batteryState.rawValue,thermal:ProcessInfo.processInfo.thermalState.rawValue,processing:streamConnected && pipelineActive)
             batteryUsed = measurement.batteryDelta; measurement.stop(now:ProcessInfo.processInfo.systemUptime)
         }
         startAfterModelLoad = false; modelRequest = UUID(); modelBusy = false
@@ -715,6 +808,10 @@ final class AppModel: ObservableObject {
         running = false; streamConnected = false; pairing = false; loginRequired = false; remote.stop(); pipeline.stop()
         learningConsent = false; improvementWorker.cancel(); translator.releaseResources(); modelReady = false
         syncControl()
+        SessionReportRecorder.shared.stop(diagnosticToken)
+        if diagnosticStoppedAt == nil { diagnosticStoppedAt = ProcessInfo.processInfo.systemUptime }
+        hub.endDiagnostics()
+        checkpointDiagnostics()
         localSubtitles.clear()
         localMenuItems = []; localMenuUntil = 0
         UIApplication.shared.isIdleTimerDisabled = policy.foreground && tvListening
@@ -722,7 +819,10 @@ final class AppModel: ObservableObject {
 
     }
     func smartRead() {
-        guard running, modelReady, streamConnected, tvConnected, tvDocuments else { return }
+        SessionReportRecorder.shared.event("document.request",token:diagnosticToken,fields:["running":String(running),"model_ready":String(modelReady),"stream":String(streamConnected),"tv_connected":String(tvConnected),"tv_document_capability":String(tvDocuments)])
+        guard running, modelReady, streamConnected, tvConnected, tvDocuments else {
+            SessionReportRecorder.shared.event("document.request_rejected",token:diagnosticToken,fields:["reason":"prerequisite_guard"]); return
+        }
         let ticket = UUID(); readingTicket = ticket; readingActive = true; readingPages = []; readingPage = 0
         readingStatus = "جارٍ طلب إطار جديد…"; pipeline.requestReading(ticket:ticket)
     }
@@ -736,6 +836,7 @@ final class AppModel: ObservableObject {
     }
     private func showReadingPage() {
         guard readingActive, tvConnected, readingPages.indices.contains(readingPage) else { return }
+        SessionReportRecorder.shared.event("document.page_offered",token:diagnosticToken,fields:["page":String(readingPage+1),"pages":String(readingPages.count)])
         hub.publish(TVProtocol.envelope("document_show",fields:["translated":readingPages[readingPage],"page":readingPage+1,"pages":readingPages.count]))
     }
     func background() {

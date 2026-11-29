@@ -10,6 +10,7 @@ final class SpatialUIPipeline {
     private var session = UUID()
     private var lastOffered = 0.0
     private var epoch = UUID()
+    private var diagnosticToken: String?
     private var game = "general", version = "1"
     private var dialogue = SourceBox.dialogue
     private var frameAspect = 16.0/9.0
@@ -44,9 +45,11 @@ final class SpatialUIPipeline {
             self.clear(); self.failures = BoundedLRU(capacity:64)
         }
     }
-    func start() {
+    func start(diagnosticSession: String? = nil) {
+        let diagnostic = diagnosticSession ?? SessionReportRecorder.shared.token
         lock.lock(); accepting = true; session = UUID(); lastOffered = 0; lock.unlock()
         queue.async {
+            self.diagnosticToken = diagnostic
             self.epoch = UUID(); self.metrics = SpatialMetrics()
             self.signature = FrameSignature(); self.dimensions = ""
             if self.store == nil {
@@ -75,10 +78,11 @@ final class SpatialUIPipeline {
     }
     private var active: Bool { lock.lock(); defer{lock.unlock()}; return accepting && enabled }
     private func accepts(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return accepting && enabled && session == id }
-    func offer(_ buffer: CVPixelBuffer, now: Double) {
+    func offer(_ buffer: CVPixelBuffer, now: Double, diagnosticSession: String? = nil) {
         lock.lock()
         guard accepting, enabled, !offered, now-lastOffered >= 0.85 else { lock.unlock(); return }
         let offeredSession = session
+        let diagnostic = diagnosticSession ?? SessionReportRecorder.shared.token
         offered = true; lastOffered = now; lock.unlock()
         queue.async { [self] in
             defer { lock.lock(); offered = false; lock.unlock() }
@@ -101,15 +105,18 @@ final class SpatialUIPipeline {
             let lines = (try? autoreleasepool { try ocr.fullFrameMenuLines(buffer) }) ?? []
             guard accepts(offeredSession) else { return }
             guard let verifiedArrival = verifyFrame(buffer,now) else {
+                SessionReportRecorder.shared.event("spatial.stale_frame",token:diagnostic)
                 clear(); report(); return
             }
             metrics.scans += 1; visual = hash
             let safe = lines.filter{!TextPrivacy.excluded($0.text)}
             let category = SpatialRecognition.category(safe)
+            SessionReportRecorder.shared.event("spatial.classified",token:diagnostic,fields:["game":game,"namespace":version,"fingerprint":hash,"dimensions":size,"observed":String(lines.count),"privacy_filtered":String(lines.count-safe.count),"category":category.rawValue,"frame_age_ms":String((ProcessInfo.processInfo.systemUptime-verifiedArrival)*1000),"sample_source":SessionReportRecorder.safeText(safe.first?.text ?? "none"),"sample_confidence":safe.first.map{String($0.confidence)} ?? "unknown"],every:8)
             metrics.category = category.rawValue; metrics.observedRows = safe.count; metrics.selectedRows = 0
             guard category != .gameplay else { clear(); report(); return }
             let observed = SpatialRecognition.rows(safe,dialogue:dialogue,category:category)
             metrics.selectedRows = observed.count
+            SessionReportRecorder.shared.event("spatial.selected",token:diagnostic,fields:["selected":String(observed.count),"category":category.rawValue,"reason":observed.isEmpty ? "no_eligible_anchors" : "anchors_selected"],every:8)
             guard !observed.isEmpty else { missing(); return }
             sourceConfirmed = true; missingScans = 0; lastScan = verifiedArrival
             let fingerprint = SpatialRecognition.fingerprint(observed,category:category)
@@ -118,8 +125,10 @@ final class SpatialUIPipeline {
             if changed {
                 epoch = UUID(); publishClear()
                 if let known = try? store?.recognize(game:game,version:version,rows:rows,category:category) {
+                    SessionReportRecorder.shared.event("spatial.recall_hit",token:diagnostic,fields:["screen":known.id,"namespace":version])
                     screen = known; metrics.recognized += 1
                 } else {
+                    SessionReportRecorder.shared.event("spatial.recall_miss",token:diagnostic,fields:["screen":fingerprint,"namespace":version])
                     screen = SpatialScreen(game:game,gameVersion:"unknown",id:fingerprint,fingerprint:fingerprint,category:category,visualHash:hash,elements:[],observed:Date().timeIntervalSince1970)
                     metrics.discoveries += 1
                 }
@@ -147,6 +156,7 @@ final class SpatialUIPipeline {
         SpatialElement(source:row.text,normalized:SpatialRecognition.key(row.text),translated:target,box:row.box,scale:row.box.h,dynamic:SpatialRecognition.dynamic(row.text,category:category),origin:origin,confidence:min(0.99,row.confidence))
     }
     private func clear() {
+        SessionReportRecorder.shared.event("spatial.invalidated",token:diagnosticToken,every:16)
         publishClear()
         screen = nil; rows = []; epoch = UUID(); sourceConfirmed = false; missingScans = 0; onRegions?([])
     }
@@ -165,15 +175,18 @@ final class SpatialUIPipeline {
             !screen.elements.contains(where:{$0.normalized == SpatialRecognition.key(row.text)}) && failures.get(self.version+row.text) == nil
         }) else { return }
         let id = epoch, game = game, version = version
+        let diagnostic = diagnosticToken
+        SessionReportRecorder.shared.event("spatial.translation_submit",token:diagnostic,fields:["screen":screen.id,"source":SessionReportRecorder.safeText(row.text),"confidence":String(row.confidence),"box":"\(row.box.x),\(row.box.y),\(row.box.w),\(row.box.h)"])
         working = true
-        translator.translateDetailed(row.text,category:"menu",eventID:nil) { [weak self] result,_ in
+        translator.translateDetailed(row.text,category:"menu",eventID:nil,diagnosticSession:diagnostic) { [weak self] result,_ in
             guard let self else { return }
             self.queue.async {
                 self.working = false
                 guard self.active, self.epoch == id, self.game == game, self.version == version,
                       ProcessInfo.processInfo.systemUptime-self.lastScan < 1.6,
-                      self.rows.contains(where:{SpatialRecognition.key($0.text) == SpatialRecognition.key(row.text) && abs($0.box.y-row.box.y)<0.035}) else { self.translateNext(); return }
+                      self.rows.contains(where:{SpatialRecognition.key($0.text) == SpatialRecognition.key(row.text) && abs($0.box.y-row.box.y)<0.035}) else { SessionReportRecorder.shared.event("spatial.stale_completion",token:diagnostic); self.translateNext(); return }
                 if case .success(let decision) = result, SpatialTarget.valid(source:row.text,target:decision.text) {
+                    SessionReportRecorder.shared.event("spatial.translation_validated",token:diagnostic,fields:["screen":screen.id,"origin":decision.origin.rawValue,"target":SessionReportRecorder.safeText(decision.text)])
                     do { try self.store?.saveTranslation(game:game,version:version,source:row.text,target:decision.text,origin:decision.origin.rawValue,now:Date().timeIntervalSince1970,context:screen.id) }
                     catch { self.metrics.rejected += 1 }
                     let matches = self.rows.filter { SpatialRecognition.key($0.text) == SpatialRecognition.key(row.text) }
@@ -188,7 +201,7 @@ final class SpatialUIPipeline {
                 } else if case .failure(let error) = result, error is CancellationError {
                     // Dialogue shares the bounded worker. Its cancellation is
                     // not evidence that this menu source is untranslatable.
-                } else { self.failures.put(true,for:version+row.text); self.metrics.rejected += 1 }
+                } else { SessionReportRecorder.shared.event("spatial.translation_rejected",token:diagnostic,fields:["reason":"error_or_target_validation"]); self.failures.put(true,for:version+row.text); self.metrics.rejected += 1 }
                 self.translateNext(); self.report()
             }
         }
@@ -196,6 +209,7 @@ final class SpatialUIPipeline {
     private func emit(now: Double) {
         guard active, sourceConfirmed, now-lastScan < 1.6, let screen else { return }
         guard let message = SpatialPresentation.snapshot(screen,rows:rows,aspect:frameAspect) else { return }
+        SessionReportRecorder.shared.event("spatial.offered",token:diagnosticToken,fields:["screen":screen.id,"items":String((message["items"] as? [[String:Any]])?.count ?? 0),"source_age_ms":String((now-lastScan)*1000)],every:8)
         publish(message); metrics.published += (message["items"] as? [[String:Any]])?.count ?? 0
     }
     private func report() { let value = metrics; DispatchQueue.main.async { self.onMetrics?(value) } }
