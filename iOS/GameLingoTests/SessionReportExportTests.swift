@@ -25,7 +25,11 @@ final class SessionReportExportTests: XCTestCase {
         store.checkpoint(try XCTUnwrap(recorder.snapshot()))
         let restored = expectation(description:"previous report still shareable without TV")
         store.export(value) { response in
-            XCTAssertNoThrow(try response.get()); restored.fulfill()
+            switch response {
+            case .success: break
+            case .failure(let error): XCTFail("Previous report export failed: \(error)")
+            }
+            restored.fulfill()
         }
         await fulfillment(of:[restored],timeout:5)
         XCTAssertTrue(FileManager.default.fileExists(atPath:root.appendingPathComponent(id+".json").path))

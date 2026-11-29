@@ -1,0 +1,33 @@
+{
+  "scope": "Fix the diagnostics export test compilation blocker only; application behavior and build 17 unchanged",
+  "failed_source_commit": "1f2b04c843ed1939fedbd663e3fcf67457a5faea",
+  "observed_runs": {
+    "core_tv": {
+      "url": "https://github.com/Aljjulanda/GameLingo/actions/runs/46250506144",
+      "conclusion": "success",
+      "jobs": {
+        "core": "success",
+        "television": "success"
+      }
+    },
+    "ios": {
+      "url": "https://github.com/Aljjulanda/GameLingo/actions/runs/46250506051",
+      "conclusion": "failure",
+      "failed_step": "Core and Apple integration tests",
+      "confirmed_error": "SessionReportExportTests.swift:27: invalid conversion of throwing callback to non-throwing export completion",
+      "application_archive_step": "passed; complete iOS validation did not pass, so not published"
+    }
+  },
+  "correction": "Replace XCTAssertNoThrow(try response.get()) inside the export callback with an explicit Result switch and XCTFail on failure. Preserve the assertion and callback's non-throwing signature.",
+  "native_revalidation": "pending; the next push starts CI and is an immediate stop boundary under AGENTS.md",
+  "release_published": false,
+  "physical_device_validation": "not_run",
+  "portable_revalidation": {
+    "diagnostic_contract_tests_passed": 7,
+    "upgrade_metadata_tests_passed": 5,
+    "source_validation": "passed",
+    "changed_swift_test_parse": "passed; not native type checking",
+    "diff_check": "passed",
+    "preserved_user_file_hashes": "unchanged"
+  }
+}
