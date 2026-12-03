@@ -79,6 +79,7 @@ jobs:
           python3 iOS/Scripts/test-test-orchestration.py
           python3 iOS/Scripts/test-preview-gates.py
           python3 iOS/Scripts/test-upgrade060-portable.py
+          python3 iOS/Scripts/test-benchmark-contracts.py
       - name: Test portable Swift dialogue and protocol logic
         working-directory: iOS
         run: |

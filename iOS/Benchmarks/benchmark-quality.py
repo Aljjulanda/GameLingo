@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Actual Release/current Swift post-OCR equivalence and same-host timings.
 
-Uses authored synthetic OCR observations and a synchronous stub translator.
-Excludes Vision, SQLite lookup, Argos inference, asynchronous delivery, WSS and TV.
+Uses authored synthetic OCR observations, legacy tracker continuity and a
+synchronous stub translator. Excludes the production source-stability gate,
+Vision, SQLite lookup, Argos inference, asynchronous delivery, WSS and TV.
 """
 import hashlib
 import json
@@ -13,6 +14,36 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = 'bf3675e66147ba9202eec7252726e16b2c9090f6'
 REL = 'iOS/GameLingo/Core/'
+
+
+def stable_publication_projection(streams):
+    """Only the authorized same-cue update suppression; preserve all other data."""
+    projected, suppressed = [], 0
+    for stream in streams:
+        seen, messages = set(), []
+        for message in stream:
+            if message.startswith(('gone:', 'previous:')):
+                messages.append(message)
+                continue
+            wire = json.loads(message)
+            if wire.get('type') in ('subtitle_show', 'subtitle_update'):
+                cue = wire['id']
+                if wire['type'] == 'subtitle_update' and cue in seen:
+                    suppressed += 1
+                    continue
+                seen.add(cue)
+            messages.append(message)
+        projected.append(messages)
+    return projected, suppressed
+
+
+def compare_streams(baseline, current):
+    expected, suppressed = stable_publication_projection(baseline)
+    assert expected == current, 'Current output differs beyond authorized same-cue update suppression'
+    return dict(all_off_equivalent=baseline == current,
+                stable_publication_equivalent=True,
+                comparison_policy='one_stable_publication_per_cue_v1',
+                suppressed_baseline_updates=suppressed)
 
 
 def old(path):
@@ -72,8 +103,8 @@ func legacyResolve(_ lines: [OCRLine], selector: inout LegacySelection) -> Bench
             records[variant + '_off'] = json.loads(subprocess.check_output([str(executable)], text=True))
             if variant == 'current':
                 records['current_enabled'] = json.loads(subprocess.check_output([str(executable), 'enabled'], text=True))
-        assert records['baseline_off']['fixture_streams'] == records['current_off']['fixture_streams'], 'Quality OFF differs from approved Release outputs'
-    report = dict(environment='Same CI host, optimized actual Swift Core; synthetic OCR + synchronous stub; excludes Vision/SQLite/Argos/asynchronous worker/WSS/TV and physical hardware', baseline_sha=BASELINE, all_off_equivalent=True, fixture_streams=len(records['baseline_off']['fixture_streams']), results={})
+        comparison = compare_streams(records['baseline_off']['fixture_streams'], records['current_off']['fixture_streams'])
+    report = dict(environment='Same CI host, optimized actual Swift Core with legacy tracker continuity; synthetic OCR + synchronous stub; excludes production source stabilization/Vision/SQLite/Argos/asynchronous worker/WSS/TV and physical hardware', baseline_sha=BASELINE, **comparison, fixture_streams=len(records['baseline_off']['fixture_streams']), results={})
     for variant, value in records.items():
         streams = value.pop('fixture_streams')
         value['canonical_sha256'] = hashlib.sha256(json.dumps(streams, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
