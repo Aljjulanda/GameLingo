@@ -123,7 +123,7 @@ struct PublicationStability {
 /// callbacks never count as observations. Confidence is evidence, not semantics.
 struct DialogueSourceStability {
     private var candidate: TypewriterReading?
-    private var began = 0.0, lastAt = 0.0
+    private var began = 0.0
     private var repeats = 0
     private(set) var needsConfirmation = false
     private(set) var firstObservedAt = 0.0
@@ -139,9 +139,13 @@ struct DialogueSourceStability {
         let same = candidate.map { Self.key($0.text) == Self.key(reading.text) && sameSpeaker && $0.box.isAdjacent(to:reading.box) } ?? false
         // Growth shares a bounded deadline, never a longest-string preference.
         let continuing = needsConfirmation && (candidate.map { sameSpeaker && $0.box.isAdjacent(to:reading.box) } ?? false)
-        if candidate == nil || now-lastAt > 1.8 || (!same && !continuing) { began = now; repeats = 0 }
+        // A slow OCR/menu read is not capture starvation. The frame owner
+        // resets this gate on actual source loss and lifecycle invalidation.
+        // Expiring agreement on OCR elapsed time would prevent confirmation
+        // forever when two valid reads are more than a source lease apart.
+        if candidate == nil || (!same && !continuing) { began = now; repeats = 0 }
         if same { repeats += 1 } else { repeats = 1 }
-        candidate = reading; lastAt = now; firstObservedAt = began
+        candidate = reading; firstObservedAt = began
         let deadline = max(0.6,min(1.2,interval*3))
         let ready = reading.confidence >= 0.65 && ((repeats >= 2 && now-began >= min(0.25,interval)) || now-began >= deadline)
         // A persistently weak read is rejected at the deadline instead of

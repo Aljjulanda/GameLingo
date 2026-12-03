@@ -408,6 +408,12 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         var options = GameOptions(); options.menusEnabled = true // Old empty setup must not suppress automatic mode.
         pipeline.configureMenus(options)
         pipeline.configureSpatial(game:"synthetic-field-repair",version:UUID().uuidString)
+        pipeline.onMetrics = { metrics in
+            trace.append(["stage":"dialogue-metrics","ocr_ms":metrics.ocrMilliseconds,
+                          "frames":metrics.frames,"recognitions":metrics.recognitions,"queue":metrics.queueDepth,
+                          "source_state":metrics.lastSourceState,"source_confidence":metrics.lastSourceConfidence])
+            if trace.count > 40 { trace.removeFirst() }
+        }
         pipeline.onSpatialMetrics = { metrics in
             cacheHits = metrics.cacheHits
             trace.append(["stage":"spatial-metrics","scans":metrics.scans,"observed":metrics.observedRows,

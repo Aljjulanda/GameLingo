@@ -154,7 +154,7 @@ final class AppleIntegrationTests: XCTestCase {
             try autoreleasepool { _ = try VisionDialogueOCR().recognize(pixels,roi:.dialogue) }
             print("SYNTHETIC_VISION_COLD_HOST_MS \((ProcessInfo.processInfo.systemUptime-cold)*1000)")
             XCTAssertFalse(translator.installed)
-            let published = expectation(description:"Cue and body bypass require no model")
+            let published = expectation(description:"Cue and body bypass require no model; cueOnly=\(only)")
             let pipeline = FramePipeline(translator:translator) { message in
                 guard message["type"] as? String == "subtitle_show" else { return }
                 XCTAssertEqual(message["translated"] as? String,only ? "(ضحك)" : "علينا المغادرة الآن.")
@@ -162,12 +162,23 @@ final class AppleIntegrationTests: XCTestCase {
                 XCTAssertEqual(message["cue_only"] as? Bool,only ? true : nil)
                 published.fulfill()
             }
+            var lastSourceDiagnostic = "not_sampled"
+            pipeline.onMetrics = { metrics in
+                lastSourceDiagnostic = "state=\(metrics.lastSourceState) confidence=\(metrics.lastSourceConfidence) ocr_ms=\(metrics.ocrMilliseconds) frames=\(metrics.frames) recognitions=\(metrics.recognitions)"
+            }
             var q = QualitySettings(); q[.stageCues] = true; q[.speakerClassification] = true
             pipeline.configureQuality(q)
             var advanced = AdvancedSettings(); advanced.terminology = "We should leave now.=علينا المغادرة الآن."
             pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-            for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(pixels) } }
-            wait(for:[published],timeout:45); stopAndDrain(pipeline)
+            // Real source frames continue arriving while Vision and source
+            // confirmation run. Three finite offers ended the stream before
+            // a slower second observation and invalidated the pending cue.
+            let feeder = DispatchSource.makeTimerSource(queue:DispatchQueue.global(qos:.userInitiated))
+            feeder.schedule(deadline:.now()+0.5,repeating:.milliseconds(150))
+            feeder.setEventHandler { pipeline.offer(pixels) }; feeder.resume()
+            wait(for:[published],timeout:45)
+            print("SYNTHETIC_CUE_PIPELINE cueOnly=\(only) \(lastSourceDiagnostic)")
+            feeder.cancel(); stopAndDrain(pipeline)
             }
         }
     }

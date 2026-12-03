@@ -16,6 +16,8 @@ struct PipelineMetrics {
     var documentCompleted = 0, documentTotal = 0
     var duplicatesSuppressed = 0, correctionsMerged = 0, speakersDetected = 0, speakersUncertain = 0
     var punctuationTrace = ""
+    var lastSourceState = "not_sampled"
+    var lastSourceConfidence = 0.0
     var speakerHidden = 0
     var nameConfidence = ""
 }
@@ -476,6 +478,8 @@ final class FramePipeline {
             // learning ingress. Its own spatial worker owns these observations.
             let isUI = menuReadings.contains(where:{$0.box.contains(box) || box.contains($0.box)}) || spatialRegions.contains(where:{$0.contains(box) || box.contains($0)})
             let content = isUI ? DialogueContent(text:"",speaker:nil) : ocr.content
+            metrics.lastSourceConfidence = ocr.confidence
+            metrics.lastSourceState = isUI ? "ui_suppressed" : content.text.isEmpty ? (ocr.sourceAbsent ? "no_source_observations" : "recognition_uncertain") : "dialogue_selected"
             SessionReportRecorder.shared.event("dialogue.classified",token:diagnostic,fields:["frame_id":String(stamp),"classification":isUI ? "ui_suppressed" : content.text.isEmpty ? "empty_or_filtered" : "dialogue_selected","confidence":String(ocr.confidence),"source":SessionReportRecorder.safeText(content.text),"speaker":SessionReportRecorder.safeText(content.speaker ?? "none"),"box":"\(box.x),\(box.y),\(box.w),\(box.h)"],every:16)
             if menuOptions.suggestMenus == true && menuIdentity == nil {
                 menuSuggestion.observe(ocr.menuEvidenceLines,frameAt:received,now:ProcessInfo.processInfo.systemUptime)
@@ -531,6 +535,7 @@ final class FramePipeline {
 #endif
             let confirmed = sourceStability.observe(TypewriterReading(text:content.text,speaker:content.speaker,box:box,confidence:ocr.confidence),now:now,cadence:interval)
             if !confirmed {
+                metrics.lastSourceState = sourceStability.needsConfirmation ? "stabilizing" : "low_confidence_rejected"
                 SessionReportRecorder.shared.event(sourceStability.needsConfirmation ? "dialogue.stabilizing" : "dialogue.low_confidence_rejected",token:diagnostic,fields:["cadence_ms":String(interval*1000)],every:16)
                 return
             }

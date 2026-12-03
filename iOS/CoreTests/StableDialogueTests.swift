@@ -54,6 +54,13 @@ final class StableDialogueTests: XCTestCase {
         _ = observe("",3.1)
         guard case .gone = observe("",4) else { return XCTFail("Elapsed grace and two reads confirm absence") }
     }
+    func testSlowOCRCadenceDoesNotImpersonateCaptureLoss() {
+        var gate = DialogueSourceStability()
+        XCTAssertFalse(gate.observe(reading("We should leave now."),now:0,cadence:0.35))
+        XCTAssertTrue(gate.observe(reading("We should leave now."),now:2.4,cadence:0.35),"Two valid observations still confirm while frames continue arriving")
+        gate.reset() // The frame owner observed real starvation/interruption.
+        XCTAssertFalse(gate.observe(reading("We should leave now."),now:5,cadence:0.35),"Agreement cannot cross a capture/session reset")
+    }
     func testRaceStaleCompletionAndStopRestartCannotChangeVisibleCue() {
         var policy = PublicationStability(), tracker = DialogueTracker()
         guard case .dialogue(let a,_) = tracker.observe(text:"Old cue",box:.dialogue,now:0,frameMilliseconds:0,strictIdentity:true) else { return XCTFail() }
