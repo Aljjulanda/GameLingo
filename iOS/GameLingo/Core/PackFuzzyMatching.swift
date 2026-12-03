@@ -26,7 +26,16 @@ enum PackFuzzyMatching {
         return .ocrTolerant
     }
     static func choose(source: String, candidates: [Candidate]) -> PackMatch {
-        let eligible = candidates.compactMap { c -> (Candidate,PackMatch.Kind)? in kind(source:source,reference:c.source).map{(c,$0)} }
+        // Existing callers retain the nonthrowing API; live lookup supplies its
+        // deadline/cancellation checkpoint for every bounded candidate.
+        (try? chooseChecked(source:source,candidates:candidates,check:{})) ?? PackMatch(text:nil,kind:.missing)
+    }
+    static func chooseChecked(source: String, candidates: [Candidate], check: () throws -> Void) throws -> PackMatch {
+        let eligible = try candidates.compactMap { c -> (Candidate,PackMatch.Kind)? in
+            try check()
+            return kind(source:source,reference:c.source).map{(c,$0)}
+        }
+        try check()
         let targets = Set(eligible.map{$0.0.target})
         guard targets.count <= 1 else { return PackMatch(text:nil,kind:.ambiguous) }
         guard let match = eligible.first else { return PackMatch(text:nil,kind:.missing) }

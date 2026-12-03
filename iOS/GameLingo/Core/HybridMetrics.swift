@@ -23,7 +23,7 @@ enum TranslationOrigin: String, Codable, CaseIterable {
     }
 }
 enum TranslationFallback: String, Codable, CaseIterable {
-    case noDatabase, missing, ambiguous, unsupported, notDialogue
+    case noDatabase, missing, ambiguous, unsupported, notDialogue, lookupTimeout, lookupBusy, libraryError
     var title: String {
         switch self {
         case .noDatabase: return "لا توجد قاعدة نشطة"
@@ -31,6 +31,9 @@ enum TranslationFallback: String, Codable, CaseIterable {
         case .ambiguous: return "مطابقة غامضة"
         case .unsupported: return "مدخل غير مدعوم"
         case .notDialogue: return "ليس حوارًا"
+        case .lookupTimeout: return "انتهت مهلة البحث في الحزمة"
+        case .lookupBusy: return "البحث في الحزمة مشغول"
+        case .libraryError: return "تعذرت قراءة الحزمة مؤقتًا"
         }
     }
 }

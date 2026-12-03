@@ -15,6 +15,13 @@ struct SessionPolicy {
     mutating func start() { wanted = true; epoch &+= 1 }
     mutating func stop() { wanted = false; executionGrace = false; epoch &+= 1 }
     func accepts(_ scheduledEpoch: UInt64) -> Bool { wanted && epoch == scheduledEpoch }
+    /// Per-game language/display settings cannot revoke an active session's
+    /// explicit background opt-in. Stored profiles themselves are left intact.
+    func profileAdvanced(_ saved: AdvancedSettings, current: AdvancedSettings) -> AdvancedSettings {
+        var value = saved
+        if wanted { value.backgroundAudio = current.backgroundAudio }
+        return value
+    }
     static func retryDelay(_ attempt: Int, jitter: Double = 0) -> Double {
         let delays: [Double] = [2,4,8,15,30]
         return delays[max(0,min(delays.count-1,attempt))] + max(0,min(1,jitter))

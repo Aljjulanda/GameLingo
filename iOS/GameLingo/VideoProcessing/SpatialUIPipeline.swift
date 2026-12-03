@@ -70,6 +70,7 @@ final class SpatialUIPipeline {
         }
     }
     func memoryPressure() { queue.async { self.store?.releaseMemory(); self.failures = BoundedLRU(capacity:64) } }
+    func setBackground(_ value: Bool) { queue.async { self.ocr.setBackground(value) } }
     func invalidate() { queue.async { self.clear() } }
     func setEnabled(_ value: Bool) {
         lock.lock(); let changed = enabled != value; enabled = value; lock.unlock()
@@ -175,6 +176,7 @@ final class SpatialUIPipeline {
             !screen.elements.contains(where:{$0.normalized == SpatialRecognition.key(row.text)}) && failures.get(self.version+row.text) == nil
         }) else { return }
         let id = epoch, game = game, version = version
+        let sourceKey = translator.packs?.outputKey ?? ""
         let diagnostic = diagnosticToken
         SessionReportRecorder.shared.event("spatial.translation_submit",token:diagnostic,fields:["screen":screen.id,"source":SessionReportRecorder.safeText(row.text),"confidence":String(row.confidence),"box":"\(row.box.x),\(row.box.y),\(row.box.w),\(row.box.h)"])
         working = true
@@ -183,6 +185,7 @@ final class SpatialUIPipeline {
             self.queue.async {
                 self.working = false
                 guard self.active, self.epoch == id, self.game == game, self.version == version,
+                      sourceKey == (self.translator.packs?.outputKey ?? ""),
                       ProcessInfo.processInfo.systemUptime-self.lastScan < 1.6,
                       self.rows.contains(where:{SpatialRecognition.key($0.text) == SpatialRecognition.key(row.text) && abs($0.box.y-row.box.y)<0.035}) else { SessionReportRecorder.shared.event("spatial.stale_completion",token:diagnostic); self.translateNext(); return }
                 if case .success(let decision) = result, SpatialTarget.valid(source:row.text,target:decision.text) {

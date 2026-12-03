@@ -2,6 +2,32 @@ import XCTest
 @testable import LingoCore
 
 final class SessionTests: XCTestCase {
+    func testSourceProfileCannotRevokeRunningBackgroundOptInOrStopIntent() {
+        var policy = SessionPolicy(); policy.start(); let epoch = policy.epoch
+        policy.experimentalAudio = true; policy.audioActive = true
+        var current = AdvancedSettings(); current.backgroundAudio = true
+        var saved = AdvancedSettings(); saved.backgroundAudio = false; saved.contextCapacity = 9
+        for foreground in [true,false,true,false] {
+            policy.foreground = foreground
+            let selected = policy.profileAdvanced(saved,current:current)
+            XCTAssertTrue(selected.backgroundAudio); XCTAssertEqual(selected.contextCapacity,9)
+            XCTAssertFalse(saved.backgroundAudio,"Stored per-game preference is unchanged")
+            XCTAssertTrue(policy.canRecover); XCTAssertTrue(policy.accepts(epoch))
+        }
+        policy.interrupted = true; XCTAssertFalse(policy.canRecover)
+        policy.interrupted = false; policy.network = false; XCTAssertFalse(policy.canRecover)
+        policy.network = true; XCTAssertTrue(policy.canRecover)
+        policy.stop()
+        XCTAssertFalse(policy.profileAdvanced(saved,current:current).backgroundAudio)
+        XCTAssertFalse(policy.canRecover); XCTAssertFalse(policy.accepts(epoch))
+    }
+
+    func testSourceProfileDoesNotEnableBackgroundWhenUserOptedOut() {
+        var policy = SessionPolicy(); policy.start(); policy.foreground = false
+        var saved = AdvancedSettings(); saved.backgroundAudio = true
+        XCTAssertFalse(policy.profileAdvanced(saved,current:AdvancedSettings()).backgroundAudio)
+        XCTAssertFalse(policy.canExecute)
+    }
     func testManualStopDominatesAllRecoveryTriggers() {
         var policy = SessionPolicy(); policy.start(); let old = policy.epoch
         policy.stop(); policy.audioActive = true; policy.foreground = true; policy.network = true

@@ -1,0 +1,1025 @@
+diff --git a/iOS/CoreTests/PackDatabaseTests.swift b/iOS/CoreTests/PackDatabaseTests.swift
+index a23352d..9e03596 100644
+--- a/iOS/CoreTests/PackDatabaseTests.swift
++++ b/iOS/CoreTests/PackDatabaseTests.swift
+@@ -7,6 +7,26 @@ import CSQLite
+ @testable import LingoCore
+ 
+ final class PackDatabaseTests: XCTestCase {
++    func testCancellationAndDeadlineApplyToCacheHitsAndDatabaseRemainsReusable() throws {
++        let (file,_) = try fixture([("Move now.","تحرك الآن.","dialogue")])
++        let database = try PackDatabase(url:file)
++        XCTAssertEqual(try database.lookup("Move now.",category:"dialogue").text,"تحرك الآن.")
++        for error in [CancellationError() as Error, LookupWorkFailure.timedOut as Error] {
++            XCTAssertThrowsError(try database.lookup("Move now.",category:"dialogue",check:{ throw error }))
++            XCTAssertThrowsError(try database.lookup("Missing dialogue sentence.",category:"dialogue",check:{ throw error }))
++        }
++        XCTAssertEqual(try database.lookup("Move now.",category:"dialogue").text,"تحرك الآن.")
++    }
++
++    func testCandidateMatchingChecksCancellationBetweenCandidates() throws {
++        let source = "We will collect all coins."
++        let candidates = Array(repeating:PackFuzzyMatching.Candidate(source:source,target:"سنجمع القطع."),count:32)
++        var checks = 0
++        XCTAssertThrowsError(try PackFuzzyMatching.chooseChecked(source:source,candidates:candidates) {
++            checks += 1; if checks == 3 { throw CancellationError() }
++        }) { XCTAssertTrue($0 is CancellationError) }
++        XCTAssertEqual(checks,3)
++    }
+     private func fixture(_ rows: [(String,String,String)], extraSQL: String? = nil) throws -> (URL,PackManifest) {
+         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+diff --git a/iOS/CoreTests/SessionTests.swift b/iOS/CoreTests/SessionTests.swift
+index 5f8b9c7..1c55c04 100644
+--- a/iOS/CoreTests/SessionTests.swift
++++ b/iOS/CoreTests/SessionTests.swift
+@@ -2,6 +2,32 @@ import XCTest
+ @testable import LingoCore
+ 
+ final class SessionTests: XCTestCase {
++    func testSourceProfileCannotRevokeRunningBackgroundOptInOrStopIntent() {
++        var policy = SessionPolicy(); policy.start(); let epoch = policy.epoch
++        policy.experimentalAudio = true; policy.audioActive = true
++        var current = AdvancedSettings(); current.backgroundAudio = true
++        var saved = AdvancedSettings(); saved.backgroundAudio = false; saved.contextCapacity = 9
++        for foreground in [true,false,true,false] {
++            policy.foreground = foreground
++            let selected = policy.profileAdvanced(saved,current:current)
++            XCTAssertTrue(selected.backgroundAudio); XCTAssertEqual(selected.contextCapacity,9)
++            XCTAssertFalse(saved.backgroundAudio,"Stored per-game preference is unchanged")
++            XCTAssertTrue(policy.canRecover); XCTAssertTrue(policy.accepts(epoch))
++        }
++        policy.interrupted = true; XCTAssertFalse(policy.canRecover)
++        policy.interrupted = false; policy.network = false; XCTAssertFalse(policy.canRecover)
++        policy.network = true; XCTAssertTrue(policy.canRecover)
++        policy.stop()
++        XCTAssertFalse(policy.profileAdvanced(saved,current:current).backgroundAudio)
++        XCTAssertFalse(policy.canRecover); XCTAssertFalse(policy.accepts(epoch))
++    }
++
++    func testSourceProfileDoesNotEnableBackgroundWhenUserOptedOut() {
++        var policy = SessionPolicy(); policy.start(); policy.foreground = false
++        var saved = AdvancedSettings(); saved.backgroundAudio = true
++        XCTAssertFalse(policy.profileAdvanced(saved,current:AdvancedSettings()).backgroundAudio)
++        XCTAssertFalse(policy.canExecute)
++    }
+     func testManualStopDominatesAllRecoveryTriggers() {
+         var policy = SessionPolicy(); policy.start(); let old = policy.epoch
+         policy.stop(); policy.audioActive = true; policy.foreground = true; policy.network = true
+diff --git a/iOS/GameLingo.xcodeproj/project.pbxproj b/iOS/GameLingo.xcodeproj/project.pbxproj
+index 61d72ac..27c7cac 100644
+--- a/iOS/GameLingo.xcodeproj/project.pbxproj
++++ b/iOS/GameLingo.xcodeproj/project.pbxproj
+@@ -10,6 +10,8 @@
+ 		49B91D8EA899AA6F821A6265 = { isa = PBXBuildFile; fileRef = 1F67D46A896B73180CF911BA; };
+ 		5CE64D56C193EAF1C2384857 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GameLingo/Controls/TranslationControlIntent.swift"; sourceTree = SOURCE_ROOT; };
+ 		1099A2E687D8E2F4682A55ED = { isa = PBXBuildFile; fileRef = 5CE64D56C193EAF1C2384857; };
++		83E9D77B0BBDFEC0BFC3F824 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GameLingo/Core/BoundedLookupWorker.swift"; sourceTree = SOURCE_ROOT; };
++		8525DA3A8D5E4B1427617FE6 = { isa = PBXBuildFile; fileRef = 83E9D77B0BBDFEC0BFC3F824; };
+ 		7ADE632B453A21172137227D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GameLingo/Core/Configuration.swift"; sourceTree = SOURCE_ROOT; };
+ 		98FEDB952CBAECCAE3A24C05 = { isa = PBXBuildFile; fileRef = 7ADE632B453A21172137227D; };
+ 		70FBDE487C13B6FB768ACBCC = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GameLingo/Core/ConsoleLifecycle.swift"; sourceTree = SOURCE_ROOT; };
+@@ -240,11 +242,11 @@
+ 		A8D8270AA6DB8732282C9541 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GameLingoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		6876384C1F14AB301558A48A = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GameLingoPickerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		00C45FD35CB0F9C5F764F070 = { isa = PBXGroup; children = (B6CDB6E5D160E013280D3C68, A8D8270AA6DB8732282C9541, 6876384C1F14AB301558A48A, 3FA165E3ABFE0360638959AC,); name = Products; sourceTree = "<group>"; };
+-		DF891E785808226D241F246E = { isa = PBXGroup; children = (C652906E87814F6C52C38456, 1F67D46A896B73180CF911BA, 5CE64D56C193EAF1C2384857, 7ADE632B453A21172137227D, 70FBDE487C13B6FB768ACBCC, CCCEE4023AC374D43CD1ECE4, D8F43D1B9FFA7EB8C524A06E, 52334014B0C96A12055FF763, 6D78A0252D8BDE3D04CDD5AE, 5B40CE11D3B116F88C0BD89C, 483754A081E967005A98FA0D, A04A444BC9FD971A94A9A95D, 88FCD30D20884E21A52D0461, EDEF547214753DE5CE855672, 6E516C9702F4B7A76765EFD2, 14630E8EA6A086E372A85C6D, A677D8B046B7474418CDF162, D82CA9A467521839C415FE53, 510666EA27045D7E616984F0, 333DEA7C7D105FC83CCE3336, 263D9C08F4BA56AFA6281F49, 2DEE311161144D58AC9F10FA, 3DBF35D29693BD3DFCACFCD0, D31A23443D29908520B70BFB, 1CD3022A6753FC02DAB88B6E, 72B7CE18FDAE28A3CD1C0803, 0233E7110C1B5ED89BE9903A, 767FDDD9AC0F866A97A46E46, AE4F58CDE3FBCC2DC37268BC, D023D02AF8B4425B60EBADC0, 90F5783785E54ACA530B080B, 7A387AA1B0B5524151E7A867, A56F42303EC600CED561DE91, DF9CC6E05809887DFE601CF0, 0522E7BC4729ABC542A5C115, 5AF2C91BD9DF5D125E8611F3, 5ED7053C29F9AB8F93BD31A0, 13851B1BE77EF9DBCA7B7163, A61E3540061C242E53E5944B, DEBF6A029975FAD82B688F3E, 27D9C02CBD9AF4EC929AAEB5, 85CCF99285C491DF005ABB03, 10BAEF2A59E30A0047E58D31, 4E053043B5A1650D84688AD8, 587C8B6BF13704717AFD935C, 3BBDEC829D90E6DAB4FE5DEE, 21D32CBC5DF9B0201678D488, 205DC227AEF32E3E39098ED6, D0DD4BB95815BA438F7D3BE1, B3ACE6EA905FE5754B50CCD8, 0CC78FDC79888A149625FCB4, B2A18F91A931CEC938001682, 8C4334072DDFEC5252D5E505, 2BE855C21F3353B9A4F6B5E8, 46F3550017F966CD7D0F11A1, 020D53D404942ABF373905BE, 8D7FD5CF563AC9C4130E9099, 2C7BC55C7B7680913761FD48, 248937688F37B023768E8476, D27D283D6BBB0DC1FF864EDC, 50F3898B7D5570348F6E2BC7, 1878A40A6436CF0919C326DA, 3E6470C6900DBAB41C5B06C1, AA98008F015AD32526FEA4F8, F03AF5428D3499C0B4646141, FFC86164119DED203B5836AC, A48A2AC71A8414AE6E91E94B, 0E212319EB3DEF46224A96F9, F517E2BA8FA66DF92B1BDF2D, D88E95D7ECE78090CE712E35, 9A4C6E6E4AB292F71049596B, 26302712D7F59EFD9FBA7E98, DF865D796282F713DCFA615B, 8BD39B2BFEEA91EF5081B7A0, 1AD33FA63E6E902A34452B8A, B8C22B481E03C4CF183B046C, F15F6C0205F485697C3A6638, EDF3319E9163DF6F46CD71B9, 93F544CE16E9669B0845355C, 3DBE91F024DF464011570017, 9595F330BCACE9D1DA998784, CF443A1C10EBDBAA96FE0232, E098D906E42C25338576B032, 9C3D689E10652CF419E80627, 1EB31328F66CD0A08B4C62E1, 9C9B2304F37D7D48D0F135FE, 216C6F9D3184BB431D912FA7, 5E2B59B18089933A22C0E255, 28122BADA93FE4C7CBB8B905, 98E18D118D8D94D94A6AE9CB, DF3A3AAE577BBF4B165E0B04, 0EF1F615FC4A30A018A2584E, 8A277015A69A3EAC39F80995, FBDB2C94A5E03F32F31B1EEA, A9402A0A02FE66480883DF64, F593E9F4AE09262C5941F9CE, C88D799CEF2FC99C1B95587D, BA4A9C7E95FFA73B68CE4C06, 51CC96533AB6D5A0F3C85232, 94C377D14B48B5B65F4E3F6E, 0303F5D6D4D90FDA05A633A1, 734FA32F8035A77F2E607B54, 8A9CB4BAF9101E3F48AC2696, FF20411EEDCBBFAB3699196B, 34367DC647F98FCEB579DEC4, 1DDB2D65D4F72D99E20B021B, DD7F77E2E42747F173110CB6, FE20CF9DEC7865CE8F878540, 905514D11BCE9FD2CA6772DF, EA23BDFE5200D4D1DB782B88, 4896023B061A5E0B205C7FF8, FFE24DCB95F92D53FBD9DEF4, DC0F05D6945ED42D8B185281, C048BF40BC0B2FE19A58DC01, 1353AA84646B48F4CD5411DD, 1D8F758CC3511948B835ABC6, EB0201EE24C3737B9F0A1C21, 9A38E1D2BA87517D668850E4, 00C45FD35CB0F9C5F764F070,); sourceTree = "<group>"; };
++		DF891E785808226D241F246E = { isa = PBXGroup; children = (C652906E87814F6C52C38456, 1F67D46A896B73180CF911BA, 5CE64D56C193EAF1C2384857, 83E9D77B0BBDFEC0BFC3F824, 7ADE632B453A21172137227D, 70FBDE487C13B6FB768ACBCC, CCCEE4023AC374D43CD1ECE4, D8F43D1B9FFA7EB8C524A06E, 52334014B0C96A12055FF763, 6D78A0252D8BDE3D04CDD5AE, 5B40CE11D3B116F88C0BD89C, 483754A081E967005A98FA0D, A04A444BC9FD971A94A9A95D, 88FCD30D20884E21A52D0461, EDEF547214753DE5CE855672, 6E516C9702F4B7A76765EFD2, 14630E8EA6A086E372A85C6D, A677D8B046B7474418CDF162, D82CA9A467521839C415FE53, 510666EA27045D7E616984F0, 333DEA7C7D105FC83CCE3336, 263D9C08F4BA56AFA6281F49, 2DEE311161144D58AC9F10FA, 3DBF35D29693BD3DFCACFCD0, D31A23443D29908520B70BFB, 1CD3022A6753FC02DAB88B6E, 72B7CE18FDAE28A3CD1C0803, 0233E7110C1B5ED89BE9903A, 767FDDD9AC0F866A97A46E46, AE4F58CDE3FBCC2DC37268BC, D023D02AF8B4425B60EBADC0, 90F5783785E54ACA530B080B, 7A387AA1B0B5524151E7A867, A56F42303EC600CED561DE91, DF9CC6E05809887DFE601CF0, 0522E7BC4729ABC542A5C115, 5AF2C91BD9DF5D125E8611F3, 5ED7053C29F9AB8F93BD31A0, 13851B1BE77EF9DBCA7B7163, A61E3540061C242E53E5944B, DEBF6A029975FAD82B688F3E, 27D9C02CBD9AF4EC929AAEB5, 85CCF99285C491DF005ABB03, 10BAEF2A59E30A0047E58D31, 4E053043B5A1650D84688AD8, 587C8B6BF13704717AFD935C, 3BBDEC829D90E6DAB4FE5DEE, 21D32CBC5DF9B0201678D488, 205DC227AEF32E3E39098ED6, D0DD4BB95815BA438F7D3BE1, B3ACE6EA905FE5754B50CCD8, 0CC78FDC79888A149625FCB4, B2A18F91A931CEC938001682, 8C4334072DDFEC5252D5E505, 2BE855C21F3353B9A4F6B5E8, 46F3550017F966CD7D0F11A1, 020D53D404942ABF373905BE, 8D7FD5CF563AC9C4130E9099, 2C7BC55C7B7680913761FD48, 248937688F37B023768E8476, D27D283D6BBB0DC1FF864EDC, 50F3898B7D5570348F6E2BC7, 1878A40A6436CF0919C326DA, 3E6470C6900DBAB41C5B06C1, AA98008F015AD32526FEA4F8, F03AF5428D3499C0B4646141, FFC86164119DED203B5836AC, A48A2AC71A8414AE6E91E94B, 0E212319EB3DEF46224A96F9, F517E2BA8FA66DF92B1BDF2D, D88E95D7ECE78090CE712E35, 9A4C6E6E4AB292F71049596B, 26302712D7F59EFD9FBA7E98, DF865D796282F713DCFA615B, 8BD39B2BFEEA91EF5081B7A0, 1AD33FA63E6E902A34452B8A, B8C22B481E03C4CF183B046C, F15F6C0205F485697C3A6638, EDF3319E9163DF6F46CD71B9, 93F544CE16E9669B0845355C, 3DBE91F024DF464011570017, 9595F330BCACE9D1DA998784, CF443A1C10EBDBAA96FE0232, E098D906E42C25338576B032, 9C3D689E10652CF419E80627, 1EB31328F66CD0A08B4C62E1, 9C9B2304F37D7D48D0F135FE, 216C6F9D3184BB431D912FA7, 5E2B59B18089933A22C0E255, 28122BADA93FE4C7CBB8B905, 98E18D118D8D94D94A6AE9CB, DF3A3AAE577BBF4B165E0B04, 0EF1F615FC4A30A018A2584E, 8A277015A69A3EAC39F80995, FBDB2C94A5E03F32F31B1EEA, A9402A0A02FE66480883DF64, F593E9F4AE09262C5941F9CE, C88D799CEF2FC99C1B95587D, BA4A9C7E95FFA73B68CE4C06, 51CC96533AB6D5A0F3C85232, 94C377D14B48B5B65F4E3F6E, 0303F5D6D4D90FDA05A633A1, 734FA32F8035A77F2E607B54, 8A9CB4BAF9101E3F48AC2696, FF20411EEDCBBFAB3699196B, 34367DC647F98FCEB579DEC4, 1DDB2D65D4F72D99E20B021B, DD7F77E2E42747F173110CB6, FE20CF9DEC7865CE8F878540, 905514D11BCE9FD2CA6772DF, EA23BDFE5200D4D1DB782B88, 4896023B061A5E0B205C7FF8, FFE24DCB95F92D53FBD9DEF4, DC0F05D6945ED42D8B185281, C048BF40BC0B2FE19A58DC01, 1353AA84646B48F4CD5411DD, 1D8F758CC3511948B835ABC6, EB0201EE24C3737B9F0A1C21, 9A38E1D2BA87517D668850E4, 00C45FD35CB0F9C5F764F070,); sourceTree = "<group>"; };
+ 		677E4F4AFEA23CD579A9B3C4 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C79CC5FEAB61D8F8CDBEE339, 4FA9FA9DC9D8F8EB13E011A3, 6FD3C776D97DD940D18918DF,); runOnlyForDeploymentPostprocessing = 0; };
+ 		5F7687CD6B061FCFF0F1791C = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+ 		3B9A1431BAEB5A14AEE053B6 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+-		FDBEB636160CC4A63F780304 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (8F359DCFF465E17A5213A557, 49B91D8EA899AA6F821A6265, 1099A2E687D8E2F4682A55ED, 98FEDB952CBAECCAE3A24C05, AF06B4FC1EE1A34E478C0D0D, A5ABB3CD1B7A0340D42A1AB8, 3B20EC2D660C8A6A3A8DEA5F, 207AC882F05923E0D2BFAB28, 443D8673D2D8B3E27B52C15D, BA8A76C2ACCA1AF5AE29F903, E1EE972CA33BE625B6BE6C40, 9357FA61B5FDDC22C5C29BDC, E5653A9011687ACEC3208F7B, 4AE967C0D23FCFAC42E297B6, B9EB2050FC933F16AF8D49A9, CCC8CDCC07662F8CCC97B70A, 88150B03372E422A6692797D, 1662F1C460E40E30B0EC3732, 111F025A60F29F091D6E656E, DFCBC30DE8C3F04CE8DB721A, AF2E15FFDE5E2268842CE323, D198DC29C49088C9D38986D8, 73591CC9BBEB1A5DC45EC431, FFB994FB46B47089BA0CCF41, 932413BBE6849F12A66CB4B9, C64A5D6B3676E7E18992A748, AE34EAF7197CD56174D9756B, 7FA0407C54BA234AF74F648A, 364F703F1B2AF071A2132353, 98FD7F4E217E62B6085DD3C9, 068A540057408D65A7459D10, 76AF994F345367EDD22F7653, 020347B59077AB62CE295266, 90974E815D94BFE5DCB50ACE, 5B37FDB0C75416F71EB47D34, BEFC3707E498F6FC1F3B1CD6, A55A39FCA3A6D37E3502D16C, 123876361781C71B73519FB5, 861E9F517E4EE489AAA18444, 745C33FF2DBA64632B86920A, FE5DDBC07E44E9D452EC6D7B, F5A4C0FF4966796065906F4D, DF073D460D3E3CD831CBDE42, 64DE5A5BB1B224E1D17DBADF, 4F22643142BC336896EC70DA, 67D6896A9C4ED4F99217CAB7, BD521EC45235C32384EB1E28, 5C9708CDFFB0D475B4EA53E0, 901F1BA8A287AC86380C6C18, 029E2D454CA34044542DBAC7, FC41FCFD68F78C6E696057C3, ECE230C54A3C458C8FB899C8, 191D30571F898D7AE1B5E80A, 95E17A10E337F0E278D8293C, 76811E0F5993EA25EF74A0AD, 4F6709B91950E5F982B0192A, EADCE1573288C90750018518, EF1EED4826DB09EACB6A1C0B, 00A6A18FFD4E32142FDD0E15, 97D38BE13F0A02A8310A7724, 396BCCCC9CA6EE0B657F988C, 5D0DB1AC2F73040937BB3387, BA4A65E424C4BF308A6FCEAC, 6248AA1D1C3F37D59C41953D, 6D93C0CBF31B97E12D00EC86, D78BF9AFE4576C9E4D6CACA7, 06D297268D3F74E3F52C10D8, 4F0126CD4F2FFF53DE514D50, EE60198C9153A0A2990F2BAD, BE59E7F99DBABAE5364870EB, B8AAF87AE71521A5C8CAD527, 0A963F4DAE393B83A9639F6E, 57B3A0FA273FF46BB6188E4E, 60AE16D55B1CE5CDC2A5A3AD, BBE4ABF532895B8021882DC2, 11A18E3CE95E4C72B5EBB31F, 044F71F648A3C973A4363B4A, CDB9768DDA7B3111886AB754, 24084091412D0C7771874ECA, A7587323FDE9C0D6C2E3CFBD, 5E607DFAAAB565298A2146EA, 4D8D1F71842FC41CFF83E56E, 2DAF8F1CEFF2D642830DBA0C, 0CAB65C3ABA0B39D1AC9250C, 103939B3982BF91A86508F5C, 9D2AF6CAA8285C9DED0E8ABD, D9BCA91007BF916D5A6D6FE5, 5F56A38A702C011ABE757B38, 5D49C4CA68EFC763D9F2B0CD, CA44DDA1B02E2DF3274396CB, E853FB8C61A3238BCBF7B9C1, A4E691ABE0747B0382C9E0EA, 2A4DF4B2D3D73D0C80D5ABC2,); runOnlyForDeploymentPostprocessing = 0; };
++		FDBEB636160CC4A63F780304 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (8F359DCFF465E17A5213A557, 49B91D8EA899AA6F821A6265, 1099A2E687D8E2F4682A55ED, 8525DA3A8D5E4B1427617FE6, 98FEDB952CBAECCAE3A24C05, AF06B4FC1EE1A34E478C0D0D, A5ABB3CD1B7A0340D42A1AB8, 3B20EC2D660C8A6A3A8DEA5F, 207AC882F05923E0D2BFAB28, 443D8673D2D8B3E27B52C15D, BA8A76C2ACCA1AF5AE29F903, E1EE972CA33BE625B6BE6C40, 9357FA61B5FDDC22C5C29BDC, E5653A9011687ACEC3208F7B, 4AE967C0D23FCFAC42E297B6, B9EB2050FC933F16AF8D49A9, CCC8CDCC07662F8CCC97B70A, 88150B03372E422A6692797D, 1662F1C460E40E30B0EC3732, 111F025A60F29F091D6E656E, DFCBC30DE8C3F04CE8DB721A, AF2E15FFDE5E2268842CE323, D198DC29C49088C9D38986D8, 73591CC9BBEB1A5DC45EC431, FFB994FB46B47089BA0CCF41, 932413BBE6849F12A66CB4B9, C64A5D6B3676E7E18992A748, AE34EAF7197CD56174D9756B, 7FA0407C54BA234AF74F648A, 364F703F1B2AF071A2132353, 98FD7F4E217E62B6085DD3C9, 068A540057408D65A7459D10, 76AF994F345367EDD22F7653, 020347B59077AB62CE295266, 90974E815D94BFE5DCB50ACE, 5B37FDB0C75416F71EB47D34, BEFC3707E498F6FC1F3B1CD6, A55A39FCA3A6D37E3502D16C, 123876361781C71B73519FB5, 861E9F517E4EE489AAA18444, 745C33FF2DBA64632B86920A, FE5DDBC07E44E9D452EC6D7B, F5A4C0FF4966796065906F4D, DF073D460D3E3CD831CBDE42, 64DE5A5BB1B224E1D17DBADF, 4F22643142BC336896EC70DA, 67D6896A9C4ED4F99217CAB7, BD521EC45235C32384EB1E28, 5C9708CDFFB0D475B4EA53E0, 901F1BA8A287AC86380C6C18, 029E2D454CA34044542DBAC7, FC41FCFD68F78C6E696057C3, ECE230C54A3C458C8FB899C8, 191D30571F898D7AE1B5E80A, 95E17A10E337F0E278D8293C, 76811E0F5993EA25EF74A0AD, 4F6709B91950E5F982B0192A, EADCE1573288C90750018518, EF1EED4826DB09EACB6A1C0B, 00A6A18FFD4E32142FDD0E15, 97D38BE13F0A02A8310A7724, 396BCCCC9CA6EE0B657F988C, 5D0DB1AC2F73040937BB3387, BA4A65E424C4BF308A6FCEAC, 6248AA1D1C3F37D59C41953D, 6D93C0CBF31B97E12D00EC86, D78BF9AFE4576C9E4D6CACA7, 06D297268D3F74E3F52C10D8, 4F0126CD4F2FFF53DE514D50, EE60198C9153A0A2990F2BAD, BE59E7F99DBABAE5364870EB, B8AAF87AE71521A5C8CAD527, 0A963F4DAE393B83A9639F6E, 57B3A0FA273FF46BB6188E4E, 60AE16D55B1CE5CDC2A5A3AD, BBE4ABF532895B8021882DC2, 11A18E3CE95E4C72B5EBB31F, 044F71F648A3C973A4363B4A, CDB9768DDA7B3111886AB754, 24084091412D0C7771874ECA, A7587323FDE9C0D6C2E3CFBD, 5E607DFAAAB565298A2146EA, 4D8D1F71842FC41CFF83E56E, 2DAF8F1CEFF2D642830DBA0C, 0CAB65C3ABA0B39D1AC9250C, 103939B3982BF91A86508F5C, 9D2AF6CAA8285C9DED0E8ABD, D9BCA91007BF916D5A6D6FE5, 5F56A38A702C011ABE757B38, 5D49C4CA68EFC763D9F2B0CD, CA44DDA1B02E2DF3274396CB, E853FB8C61A3238BCBF7B9C1, A4E691ABE0747B0382C9E0EA, 2A4DF4B2D3D73D0C80D5ABC2,); runOnlyForDeploymentPostprocessing = 0; };
+ 		2BF5DE592226D457D3BCDAC0 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (B0A40CE549BBECE18E2F7FAE, C28FF021273AF7584486FD21, 5CAC7919E1703A8E67D43257, 7753DA9FF9EE5B6F26E9FEE9,); runOnlyForDeploymentPostprocessing = 0; };
+ 		4AC6D2D3EB3B918C36F7C620 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F5A755B4A5FBE3AFA205F82E, C52CBD9B8EF4139EE9ED02FE, D60745D2594FF754B206ACC6, 773F4ED38805549BC6DEDA33, 340273BABC3BABF1781A0F6B, 292F0AC4088CFE25595AE9DE, FFB84220F4EA3EDC0FF6A04F, C89C56F8EC38AFBD553DAEA8, 5ED6DB07B6AC9341D880BC79, 4BB530EE4F65DD88650BF273, 7437CC0AC20E403C7B062503,); runOnlyForDeploymentPostprocessing = 0; };
+ 		2CD23D4E9F652F294AA4A1FA = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (7C1D0FC3C15DEAD47D4EED12,); runOnlyForDeploymentPostprocessing = 0; };
+diff --git a/iOS/GameLingo/App/AppModel.swift b/iOS/GameLingo/App/AppModel.swift
+index e4b5b37..8753618 100644
+--- a/iOS/GameLingo/App/AppModel.swift
++++ b/iOS/GameLingo/App/AppModel.swift
+@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
+             do { try settings.save() } catch { errorMessage = error.localizedDescription }
+             pipeline.configure(mode:settings.mode,thermal:ProcessInfo.processInfo.thermalState.rawValue,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
+             if oldValue.advanced != settings.advanced { pipeline.configureAdvanced(settings.advanced) }
++            if oldValue.advanced.backgroundAudio != settings.advanced.backgroundAudio && !applyingProfile { updateBackgroundExperiment() }
+             if oldValue.display != settings.display || oldValue.advanced.showSpeakers != settings.advanced.showSpeakers || oldValue.advanced.speakerColor != settings.advanced.speakerColor { scheduleStyle() }
+             saveCurrentProfile()
+         }
+@@ -152,6 +153,8 @@ final class AppModel: ObservableObject {
+     private var profileStore: GameProfileStore?
+     private var applyingProfile = false
+     private var profileReady = false
++    private var retainedProfileBackgroundAudio: Bool?
++    private var configuredPackKey = ""
+     private var profileSelection: String?
+     private var regionTicket: UUID?
+     private var regionGame: String?
+@@ -184,9 +187,10 @@ final class AppModel: ObservableObject {
+     let hub = TVHub()
+     let remote = RemotePlayService()
+     private let outputFence = DeliveryFence()
+-    private lazy var pipeline = FramePipeline(translator:translator,publish:{ [weak self,fence = self.outputFence] message in
++    private lazy var pipeline = FramePipeline(translator:translator,publish:{ [weak self,fence = self.outputFence,packs = self.packLibrary.store] message in
+         let epoch = fence.snapshot()
+-        DispatchQueue.main.async { if fence.accepts(epoch) { self?.route(message) } }
++        let sourceKey = packs.outputKey
++        DispatchQueue.main.async { if fence.accepts(epoch) && sourceKey == packs.outputKey { self?.route(message) } }
+     })
+ #if DEBUG
+     func settlePipelineConfiguration() async {
+@@ -234,6 +238,7 @@ final class AppModel: ObservableObject {
+     }
+     private func optionsSnapshot() -> GameOptions {
+         var value = gameOptions; value.display = settings.display; value.dialogueRegion = settings.roi; value.advanced = settings.advanced; value.quality = quality
++        if let saved = retainedProfileBackgroundAudio { value.advanced.backgroundAudio = saved }
+         value.packEnabled = packLibrary.state.registry.packs.first(where:{$0.manifest.gameId == currentGame})?.enabled ?? gameOptions.packEnabled
+         return value
+     }
+@@ -246,7 +251,8 @@ final class AppModel: ObservableObject {
+         guard !applyingProfile else { return }
+         let id = game ?? "general"
+         guard !profileReady || currentGame != id else { return }
+-        if running { stop(reason:"توقفت الجلسة لتبديل ملف اللعبة") }
++        // A translation scope change retires subtitles, never the live Remote
++        // Play, audio or WSS session. Their owner is the user's session intent.
+         regionTicket = nil; regionGame = nil; hub.publish(TVProtocol.envelope("roi_edit_end"))
+         preview(false); pipeline.interrupt(); translator.cancel()
+         outputFence.invalidate()
+@@ -257,17 +263,21 @@ final class AppModel: ObservableObject {
+             var migration = optionsSnapshot(); migration.packEnabled = packEnabled
+             try profileStore.ensure(id,title:title,migration:migration,packEnabled:packEnabled)
+             let value = profileStore.profile(id)!.effective
++            retainedProfileBackgroundAudio = policy.wanted ? value.advanced.backgroundAudio : nil
+             applyingProfile = true; profileReady = true; currentGame = id; gameOptions = value
+             var display = value.display
+             display.revision = max(settings.display.revision+1,Int64(Date().timeIntervalSince1970*1000))
+-            settings.display = display; settings.roi = value.dialogueRegion; settings.advanced = value.advanced; quality = value.quality
++            settings.display = display; settings.roi = value.dialogueRegion
++            settings.advanced = policy.profileAdvanced(value.advanced,current:settings.advanced)
++            quality = value.quality
+             applyingProfile = false; profileReady = true; gameProfiles = profileStore.profiles
+             configureMenuOptions()
+             pipeline.configureRegion(value.dialogueRegion,manual:value.manualDialogueRegion)
++            pipeline.configureSpatial(game:id,version:packLibrary.store.spatialVersion)
+             if let pack = packLibrary.state.registry.packs.first(where:{$0.manifest.gameId == id}), pack.enabled != value.packEnabled { packLibrary.store.enable(pack.id,value.packEnabled) }
+         } catch { applyingProfile = false; errorMessage = error.localizedDescription }
+     }
+-    func selectGame(_ id: String) { if running { stop(reason:"توقفت الجلسة لتبديل اللعبة") }; packLibrary.store.changeSelection(game:id == "general" ? nil : id) }
++    func selectGame(_ id: String) { packLibrary.store.changeSelection(game:id == "general" ? nil : id) }
+     func linkPackToCurrentGame(_ pack: InstalledGamePack) {
+         guard !running, currentGame != "general", currentGame != pack.manifest.gameId, let profileStore else { return }
+         do {
+@@ -537,6 +547,13 @@ final class AppModel: ObservableObject {
+         }
+         packLibrary.onNamesChanged = { [weak self] names in
+             guard let self else { return }
++            let key = self.packLibrary.store.outputKey
++            if key != self.configuredPackKey {
++                self.configuredPackKey = key; self.outputFence.invalidate()
++                self.configureMenuOptions()
++                self.pipeline.configureSpatial(game:self.packLibrary.state.registry.selectedGame ?? "general",version:self.packLibrary.store.spatialVersion)
++                SessionReportRecorder.shared.event("translation.source_changed",token:self.diagnosticToken,fields:["game":self.packLibrary.state.registry.selectedGame ?? "general","library_loaded":String(self.packLibrary.state.loaded),"wanted":String(self.policy.wanted),"audio_active":String(self.policy.audioActive)])
++            }
+             self.pipeline.configureGameAliases(self.packLibrary.state.registry.aliasMap)
+             self.activateProfile(self.packLibrary.state.registry.selectedGame)
+             self.namesLibrary.select(self.packLibrary.state.registry.selectedGame)
+@@ -595,6 +612,7 @@ final class AppModel: ObservableObject {
+             guard let self else { return }
+             let wasInterrupted = self.policy.interrupted
+             self.audioStatus = text; self.policy.audioActive = active; self.policy.interrupted = interrupted
++            SessionReportRecorder.shared.event("audio.state",token:self.diagnosticToken,fields:["active":String(active),"interrupted":String(interrupted),"wanted":String(self.policy.wanted),"foreground":String(self.policy.foreground)])
+             if interrupted && !wasInterrupted && self.policy.wanted { self.audioInterruptions += 1; self.recordSession("audio.interruption",text) }
+             if active && wasInterrupted { self.recordSession("audio.restored",text) }
+             if active { self.endExecutionGrace() }
+@@ -714,6 +732,8 @@ final class AppModel: ObservableObject {
+         measurement.sample(now:now,active:running,rss:usage.residentBytes,cpu:usage.cpu,battery:Double(battery),charge:UIDevice.current.batteryState.rawValue,thermal:thermal.rawValue,processing:streamConnected && pipelineActive)
+         batteryUsed = measurement.batteryDelta
+         if let token = diagnosticToken, diagnosticStoppedAt.map({now-$0 <= 120}) ?? true {
++            SessionReportRecorder.shared.event("pipeline.progress",token:token,fields:["foreground":String(policy.foreground),"wanted":String(policy.wanted),"audio_active":String(policy.audioActive),"audio_interrupted":String(policy.interrupted),"can_execute":String(policy.canExecute),"source":packLibrary.store.publication("",origin:.rule).pack == nil ? "normal" : "library","frame_arrival_age_s":String(pipeline.frameAge),"last_ocr_uptime":metrics.lastOCRAt.map { String($0) } ?? "none","last_publication_uptime":metrics.lastTranslationAt.map { String($0) } ?? "none","translation_depth":String(metrics.queueDepth),"library_inflight":String(packLibrary.store.lookupInFlight)],every:15)
++            SessionReportRecorder.shared.event("pipeline.stages",token:token,fields:PipelineProbe.progress,every:15)
+             SessionReportRecorder.shared.resource(DiagnosticResource(uptime:now,cpuOneCorePercent:usage.cpu,battery:battery >= 0 ? Double(battery) : nil,rssBytes:usage.residentBytes,active:running,charge:UIDevice.current.batteryState.rawValue,thermal:thermal.rawValue,queueDepth:metrics.queueDepth,contextEntries:metrics.contextEntries),token:token)
+             SessionReportRecorder.shared.update(token:token,metadata:["post_stop_seconds":diagnosticStoppedAt.map{String(max(0,now-$0))} ?? "not_stopped","control_receipts":ControlCommandReceipt.diagnosticSummary(since:sessionStarted),"final_game":currentGame])
+             if now-lastReportCheckpoint >= 30 { lastReportCheckpoint = now; checkpointDiagnostics() }
+@@ -870,6 +890,7 @@ final class AppModel: ObservableObject {
+         if policy.wanted { audio.recover(foreground:true); recoverSession() }
+     }
+     func updateBackgroundExperiment() {
++        retainedProfileBackgroundAudio = nil // An explicit preference change owns this setting.
+         policy.experimentalAudio = settings.advanced.backgroundAudio
+         if policy.wanted && policy.experimentalAudio { audio.start() }
+         else { audio.stop() }
+diff --git a/iOS/GameLingo/Core/HybridMetrics.swift b/iOS/GameLingo/Core/HybridMetrics.swift
+index 60a1710..c574fe0 100644
+--- a/iOS/GameLingo/Core/HybridMetrics.swift
++++ b/iOS/GameLingo/Core/HybridMetrics.swift
+@@ -23,7 +23,7 @@ enum TranslationOrigin: String, Codable, CaseIterable {
+     }
+ }
+ enum TranslationFallback: String, Codable, CaseIterable {
+-    case noDatabase, missing, ambiguous, unsupported, notDialogue
++    case noDatabase, missing, ambiguous, unsupported, notDialogue, lookupTimeout, lookupBusy, libraryError
+     var title: String {
+         switch self {
+         case .noDatabase: return "لا توجد قاعدة نشطة"
+@@ -31,6 +31,9 @@ enum TranslationFallback: String, Codable, CaseIterable {
+         case .ambiguous: return "مطابقة غامضة"
+         case .unsupported: return "مدخل غير مدعوم"
+         case .notDialogue: return "ليس حوارًا"
++        case .lookupTimeout: return "انتهت مهلة البحث في الحزمة"
++        case .lookupBusy: return "البحث في الحزمة مشغول"
++        case .libraryError: return "تعذرت قراءة الحزمة مؤقتًا"
+         }
+     }
+ }
+diff --git a/iOS/GameLingo/Core/PackDatabase.swift b/iOS/GameLingo/Core/PackDatabase.swift
+index 18e4cf0..04f5337 100644
+--- a/iOS/GameLingo/Core/PackDatabase.swift
++++ b/iOS/GameLingo/Core/PackDatabase.swift
+@@ -69,8 +69,12 @@ struct PackMatch {
+ private final class PackSQLiteProgress {
+     var deadline = ProcessInfo.processInfo.systemUptime+30
+     var check: (() throws -> Void)?
++    func checkpoint() throws {
++        try check?()
++        if ProcessInfo.processInfo.systemUptime >= deadline { throw LookupWorkFailure.timedOut }
++    }
+     func interrupted() -> Int32 {
+-        do { try check?(); return ProcessInfo.processInfo.systemUptime > deadline ? 1 : 0 }
++        do { try checkpoint(); return 0 }
+         catch { return 1 }
+     }
+ }
+@@ -199,6 +203,7 @@ final class PackDatabase {
+         if schemaVersion == 2 { try validateQuality(manifest:manifest,check:check) }
+     }
+     private func query(_ statement: OpaquePointer, key: String, category: String, kind: PackMatch.Kind, profile: Int = 0) throws -> PackMatch {
++        try progress.checkpoint()
+         sqlite3_reset(statement); sqlite3_clear_bindings(statement)
+         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+         try bind(key,statement,1); try bind(category,statement,2)
+@@ -206,16 +211,22 @@ final class PackDatabase {
+         if profile != 0 { guard sqlite3_bind_int(statement,4,Int32(profile)) == SQLITE_OK else { throw PackFailure.damaged } }
+         var values = Set<String>(), count = 0, blocked = false, code = sqlite3_step(statement)
+         while code == SQLITE_ROW {
++            try progress.checkpoint()
+             count += 1; values.insert(try string(statement,0)); blocked = blocked || sqlite3_column_int(statement,1) != 1
+             code = sqlite3_step(statement)
+         }
++        try progress.checkpoint()
+         guard code == SQLITE_DONE else { throw PackFailure.damaged }
+         if count == 0 { return PackMatch(text:nil,kind:.missing) }
+         if count > 32 || values.count != 1 { return PackMatch(text:nil,kind:.ambiguous) }
+         if blocked { return PackMatch(text:nil,kind:.unsupported) }
+         return PackMatch(text:values.first,kind:kind)
+     }
+-    func lookup(_ source: String, category: String, quality: PackQualityOptions = PackQualityOptions(), diagnosticToken: String? = nil, diagnosticJob: String? = nil) throws -> PackMatch {
++    func lookup(_ source: String, category: String, quality: PackQualityOptions = PackQualityOptions(), diagnosticToken: String? = nil, diagnosticJob: String? = nil, check: @escaping () throws -> Void = {}) throws -> PackMatch {
++        progress.deadline = ProcessInfo.processInfo.systemUptime+0.05
++        progress.check = check
++        defer { progress.check = nil }
++        try progress.checkpoint()
+         func observedQuery(_ statement: OpaquePointer, key: String, category: String, kind: PackMatch.Kind, profile: Int) throws -> PackMatch {
+             let began = ProcessInfo.processInfo.systemUptime
+             let result = try query(statement,key:key,category:category,kind:kind,profile:profile)
+@@ -226,7 +237,6 @@ final class PackDatabase {
+         guard source.count <= 4096, !source.contains("\0"), PackManifest.categories.contains(category) else { return PackMatch(text:nil,kind:.unsupported) }
+         let key = quality.key+"/"+category+"/"+source
+         if let result = cache.get(key) { SessionReportRecorder.shared.event("pack.lookup_cache",token:diagnosticToken,fields:["id":diagnosticJob ?? "none","outcome":result.kind.rawValue,"entries":String(cache.values.count)]); return result }
+-        progress.deadline = ProcessInfo.processInfo.systemUptime+0.05
+         let profile = schemaVersion == 2 ? quality.profile : 0
+         let exactStatement = profile == 0 ? exact! : qualityStatements[0]
+         let normalizedStatement = profile == 0 ? normalized! : qualityStatements[1]
+@@ -240,6 +250,7 @@ final class PackDatabase {
+             result = try indexedCandidates(source,category:category,profile:profile)
+             SessionReportRecorder.shared.event("pack.strategy",token:diagnosticToken,fields:["id":diagnosticJob ?? "none","strategy":"indexed_ocr_fuzzy","outcome":result.kind.rawValue])
+         }
++        try progress.checkpoint()
+         cache.put(result,for:key); return result
+     }
+     private func indexedCandidates(_ source: String, category: String, profile: Int) throws -> PackMatch {
+@@ -256,13 +267,15 @@ final class PackDatabase {
+         if profile != 0 { sqlite3_bind_int(s,4,Int32(profile)) }
+         var values: [PackFuzzyMatching.Candidate] = [], count = 0, code = sqlite3_step(s)
+         while code == SQLITE_ROW {
++            try progress.checkpoint()
+             count += 1
+             if sqlite3_column_int(s,2) == 1 { values.append(.init(source:try string(s,0),target:try string(s,1))) }
+             code = sqlite3_step(s)
+         }
++        try progress.checkpoint()
+         guard code == SQLITE_DONE else { throw PackFailure.damaged }
+         if count >= 33 { return PackMatch(text:nil,kind:.ambiguous) }
+-        return PackFuzzyMatching.choose(source:source,candidates:values)
++        return try PackFuzzyMatching.chooseChecked(source:source,candidates:values,check:progress.checkpoint)
+     }
+     /// Shared bounded stream for the writer and derived-content validation.
+     func forEachRawRow(check: @escaping () throws -> Void = {}, _ body: (Int64,PackRawRow,String?) throws -> Void) throws {
+diff --git a/iOS/GameLingo/Core/PackFuzzyMatching.swift b/iOS/GameLingo/Core/PackFuzzyMatching.swift
+index 04a6a60..f153f82 100644
+--- a/iOS/GameLingo/Core/PackFuzzyMatching.swift
++++ b/iOS/GameLingo/Core/PackFuzzyMatching.swift
+@@ -26,7 +26,16 @@ enum PackFuzzyMatching {
+         return .ocrTolerant
+     }
+     static func choose(source: String, candidates: [Candidate]) -> PackMatch {
+-        let eligible = candidates.compactMap { c -> (Candidate,PackMatch.Kind)? in kind(source:source,reference:c.source).map{(c,$0)} }
++        // Existing callers retain the nonthrowing API; live lookup supplies its
++        // deadline/cancellation checkpoint for every bounded candidate.
++        (try? chooseChecked(source:source,candidates:candidates,check:{})) ?? PackMatch(text:nil,kind:.missing)
++    }
++    static func chooseChecked(source: String, candidates: [Candidate], check: () throws -> Void) throws -> PackMatch {
++        let eligible = try candidates.compactMap { c -> (Candidate,PackMatch.Kind)? in
++            try check()
++            return kind(source:source,reference:c.source).map{(c,$0)}
++        }
++        try check()
+         let targets = Set(eligible.map{$0.0.target})
+         guard targets.count <= 1 else { return PackMatch(text:nil,kind:.ambiguous) }
+         guard let match = eligible.first else { return PackMatch(text:nil,kind:.missing) }
+diff --git a/iOS/GameLingo/Core/SessionPolicy.swift b/iOS/GameLingo/Core/SessionPolicy.swift
+index ec95158..bd803e5 100644
+--- a/iOS/GameLingo/Core/SessionPolicy.swift
++++ b/iOS/GameLingo/Core/SessionPolicy.swift
+@@ -15,6 +15,13 @@ struct SessionPolicy {
+     mutating func start() { wanted = true; epoch &+= 1 }
+     mutating func stop() { wanted = false; executionGrace = false; epoch &+= 1 }
+     func accepts(_ scheduledEpoch: UInt64) -> Bool { wanted && epoch == scheduledEpoch }
++    /// Per-game language/display settings cannot revoke an active session's
++    /// explicit background opt-in. Stored profiles themselves are left intact.
++    func profileAdvanced(_ saved: AdvancedSettings, current: AdvancedSettings) -> AdvancedSettings {
++        var value = saved
++        if wanted { value.backgroundAudio = current.backgroundAudio }
++        return value
++    }
+     static func retryDelay(_ attempt: Int, jitter: Double = 0) -> Double {
+         let delays: [Double] = [2,4,8,15,30]
+         return delays[max(0,min(delays.count-1,attempt))] + max(0,min(1,jitter))
+diff --git a/iOS/GameLingo/OCR/VisionDialogueOCR.swift b/iOS/GameLingo/OCR/VisionDialogueOCR.swift
+index 12319e1..703ac0a 100644
+--- a/iOS/GameLingo/OCR/VisionDialogueOCR.swift
++++ b/iOS/GameLingo/OCR/VisionDialogueOCR.swift
+@@ -30,7 +30,8 @@ final class VisionDialogueOCR {
+     private(set) var menuEvidenceLines: [OCRLine] = []
+     var quality = QualitySettings()
+     var strictRegion = false
+-    private let imageContext: CIContext
++    private var imageContext: CIContext
++    private var background = false
+     private let softwareImageContext: Bool
+     init(softwareImageContext: Bool = false) {
+         self.softwareImageContext = softwareImageContext
+@@ -146,10 +147,16 @@ final class VisionDialogueOCR {
+         return [original]
+     }
+     func setBackground(_ background: Bool) {
++        guard self.background != background else { return }
++        self.background = background
+ #if targetEnvironment(simulator)
+         request.usesCPUOnly = true
+ #else
+         request.usesCPUOnly = background
++        // CPU Vision alone is insufficient when a manual ROI/menu mask still
++        // asks Core Image to create a GPU image after the screen locks.
++        imageContext.clearCaches()
++        imageContext = CIContext(options:[.cacheIntermediates:false,.useSoftwareRenderer:softwareImageContext || background])
+ #endif
+     }
+     func document(_ buffer: CVPixelBuffer) throws -> [String] {
+diff --git a/iOS/GameLingo/Services/PipelineProbe.swift b/iOS/GameLingo/Services/PipelineProbe.swift
+index 60e050a..9b68e6c 100644
+--- a/iOS/GameLingo/Services/PipelineProbe.swift
++++ b/iOS/GameLingo/Services/PipelineProbe.swift
+@@ -3,14 +3,21 @@ import os
+ 
+ /// Instruments intervals plus bounded whole-process checkpoints. Never records text/images.
+ enum PipelineProbe {
+-    enum Stage: String, CaseIterable { case chiaki, decode, vision, argos, learning, spatial, tv }
++    enum Stage: String, CaseIterable { case chiaki, decode, vision, library, argos, learning, spatial, tv }
+     struct Ticket { let stage: Stage; let start: Double; let id: OSSignpostID }
+     private static let log = OSLog(subsystem:"dev.gamelingo.ios",category:"Pipeline")
+     private static let lock = NSLock()
+-    private struct Sample { var count = 0; var latency = LatencySamples(); var rss: UInt64 = 0; var nextRSS = 0.0 }
++    private struct Sample {
++        var count = 0, inFlight = 0
++        var lastStart = 0.0, lastProgress = 0.0
++        var latency = LatencySamples(); var rss: UInt64 = 0; var nextRSS = 0.0
++    }
+     private static var samples: [Stage:Sample] = [:]
+     static func begin(_ stage: Stage) -> Ticket {
+         let ticket = Ticket(stage:stage,start:ProcessInfo.processInfo.systemUptime,id:OSSignpostID(log:log))
++        lock.lock()
++        var value = samples[stage] ?? Sample(); value.inFlight += 1; value.lastStart = ticket.start; samples[stage] = value
++        lock.unlock()
+         os_signpost(.begin,log:log,name:"Pipeline stage",signpostID:ticket.id,"%{public}@",stage.rawValue as NSString)
+         return ticket
+     }
+@@ -18,16 +25,23 @@ enum PipelineProbe {
+         let now = ProcessInfo.processInfo.systemUptime
+         os_signpost(.end,log:log,name:"Pipeline stage",signpostID:ticket.id)
+         lock.lock(); defer { lock.unlock() }
+-        var value = samples[ticket.stage] ?? Sample(); value.count += 1; value.latency.record((now-ticket.start)*1000)
++        var value = samples[ticket.stage] ?? Sample(); value.count += 1; value.inFlight = max(0,value.inFlight-1); value.lastProgress = now; value.latency.record((now-ticket.start)*1000)
+         if now >= value.nextRSS { value.rss = ResourceMonitor.residentBytes(); value.nextRSS = now+30 }
+         samples[ticket.stage] = value
+     }
+     static func reset() { lock.lock(); samples = [:]; lock.unlock() }
++    static var progress: [String:String] {
++        lock.lock(); defer { lock.unlock() }
++        return Dictionary(uniqueKeysWithValues:Stage.allCases.map { stage in
++            let value = samples[stage] ?? Sample()
++            return (stage.rawValue,"count=\(value.count) inFlight=\(value.inFlight) lastStart=\(value.lastStart) lastProgress=\(value.lastProgress)")
++        })
++    }
+     static var summary: String {
+         lock.lock(); defer { lock.unlock() }
+         return Stage.allCases.map { stage in
+             let value = samples[stage] ?? Sample()
+-            return "\(stage.rawValue): count=\(value.count) p95ms=\(value.latency.p95) processRSS=\(value.rss)"
++            return "\(stage.rawValue): count=\(value.count) inFlight=\(value.inFlight) lastStart=\(value.lastStart) lastProgress=\(value.lastProgress) p95ms=\(value.latency.p95) processRSS=\(value.rss)"
+         }.joined(separator:"; ")
+     }
+ }
+diff --git a/iOS/GameLingo/Translation/OfflineTranslator.swift b/iOS/GameLingo/Translation/OfflineTranslator.swift
+index f11f96d..985144f 100644
+--- a/iOS/GameLingo/Translation/OfflineTranslator.swift
++++ b/iOS/GameLingo/Translation/OfflineTranslator.swift
+@@ -106,17 +106,19 @@ final class OfflineTranslator {
+         lock.lock(); let generation = cancellationGeneration; lock.unlock()
+         queue.async { [self] in
+             let start = ProcessInfo.processInfo.systemUptime
++            let packContext = packs?.outputKey ?? ""
+             let result: Result<TranslationDecision,Error>
+             do {
+                 guard isCurrent(generation) else { throw CancellationError() }
+                 let normalized = DialogueText.normalized(text)
+-                let packKey = packs?.outputKey ?? ""
++                let packKey = packContext
+                 if lastPackKey != packKey { cache = BoundedLRU(capacity:256); lastPackKey = packKey }
+                 let key = Self.modelID+"/"+category+"/commands-v2/en/ar/"+quality.outputKey+"/"+names.outputKey+"/"+corrections.outputKey+"/"+packKey+"/"+normalized
+                 let selectedGame = packs?.publication("",origin:.rule).game
+                 let corrected = category == "dialogue" && (packs == nil || corrections.matches(game:selectedGame)) ? corrections.lookup(text) : nil
+                 let selected = corrected != nil ? packs?.publication(eventID ?? "",origin:.userCorrection) : nil
+-                let lookup = corrected != nil ? PackLookupOutcome(game:selected?.game,pack:selected?.pack) : packs?.lookupDetailed(text,category:category,eventID:eventID) ?? PackLookupOutcome(fallback:.noDatabase)
++                let lookup = corrected != nil ? PackLookupOutcome(game:selected?.game,pack:selected?.pack) : packs?.lookupDetailed(text,category:category,eventID:eventID,isCancelled:{ !self.isCurrent(generation) }) ?? PackLookupOutcome(fallback:.noDatabase)
++                guard isCurrent(generation), packKey == (packs?.outputKey ?? "") else { throw CancellationError() }
+                 SessionReportRecorder.shared.event("translation.lookup",token:diagnostic,fields:["id":eventID ?? "none","category":category,"game":lookup.game ?? "none","pack":lookup.pack ?? "none","result":lookup.text == nil ? "miss" : "hit","origin":lookup.origin.rawValue,"fallback":lookup.fallback?.rawValue ?? "none"])
+                 let fallback = category == "dialogue" ? lookup.fallback : TranslationFallback.notDialogue
+                 func decision(_ value: String, _ origin: TranslationOrigin) -> TranslationDecision {
+@@ -173,7 +175,7 @@ final class OfflineTranslator {
+                     chosen.engineInput = engineInput; chosen.rawOutput = rawOutput; result = .success(chosen)
+                 }
+             } catch { result = .failure(isCurrent(generation) ? error : CancellationError()) }
+-            let final = isCurrent(generation) ? result : .failure(CancellationError())
++            let final = isCurrent(generation) && packContext == (packs?.outputKey ?? "") ? result : .failure(CancellationError())
+             let serviceMilliseconds = (ProcessInfo.processInfo.systemUptime-start)*1000
+             var fields = ["id":eventID ?? "none","category":category,"queue_ms":String((start-enqueued)*1000),"service_ms":String(serviceMilliseconds)]
+             switch final {
+diff --git a/iOS/GameLingo/Translation/TranslationPacks.swift b/iOS/GameLingo/Translation/TranslationPacks.swift
+index f353a9e..8c3bd1a 100644
+--- a/iOS/GameLingo/Translation/TranslationPacks.swift
++++ b/iOS/GameLingo/Translation/TranslationPacks.swift
+@@ -20,22 +20,53 @@ struct GamePackState {
+ final class TranslationPackStore {
+     let root: URL
+     var onChange: ((GamePackState) -> Void)?
+-    private let queue = DispatchQueue(label:"dev.gamelingo.pack.lookup",qos:.userInitiated)
++    private let queue: DispatchQueue
++    private let lookupWorker: BoundedLookupWorker
++    // Metadata reads never drain SQLite/name/self-test work on the owner queue.
++    private let routingLock = NSLock()
++    private var routingKey = "", routingSpatialVersion = ""
++    private var routingRevision: UInt64 = 0
++    private var routingActivation = 0
++    private var routingQuality = PackQualityOptions()
++    private var routingGame: String?, routingPack: String?
+     private let importer = DispatchQueue(label:"dev.gamelingo.pack.import",qos:.utility)
+     private var state = GamePackState()
+     private var database: PackDatabase?
+     private var activation = 0
+     private var quality = PackQualityOptions()
+-    func configureQuality(_ value: PackQualityOptions) { queue.async { self.quality = value } }
++    var lookupInFlight: Bool { lookupWorker.inFlight }
++#if DEBUG
++    // Owner-queue-only fault injection for native recovery fixtures.
++    var beforeLookupForTesting: (() throws -> Void)?
++#endif
++    func configureQuality(_ value: PackQualityOptions) {
++        routingLock.lock()
++        routingQuality = value
++        // Publish the requested key before enqueueing, preserving call order
++        // without making OCR or the UI wait for a database operation.
++        queue.async { self.quality = value }
++        routingLock.unlock()
++    }
+     var outputKey: String {
+-        queue.sync { "\(activation)/\(state.registry.selectedGame ?? "")/\(state.loaded ? 1 : 0)/\(quality.key)" }
++        routingLock.lock(); defer { routingLock.unlock() }; return routingKey+"/"+routingQuality.key+"/r\(routingRevision)"
+     }
+     /// Durable cache namespace: activation counters are deliberately excluded.
+     var spatialVersion: String {
+-        queue.sync {
+-            let pack = state.registry.packs.first { $0.manifest.gameId == state.registry.selectedGame && $0.enabled }
+-            return "spatial-v1/"+(pack?.manifest.databaseSha256 ?? "local")+"/"+quality.key
+-        }
++        routingLock.lock(); defer { routingLock.unlock() }; return routingSpatialVersion+"/"+routingQuality.key
++    }
++    private func refreshRouting() {
++        let pack = state.registry.packs.first { $0.manifest.gameId == state.registry.selectedGame && $0.enabled }
++        routingLock.lock(); defer { routingLock.unlock() }
++        routingKey = "\(activation)/\(state.registry.selectedGame ?? "")/\(state.loaded ? 1 : 0)"
++        routingGame = state.registry.selectedGame; routingPack = state.loaded ? pack?.id : nil
++        routingActivation = activation
++        routingSpatialVersion = "spatial-v1/"+(pack?.manifest.databaseSha256 ?? "local")
++    }
++    private func invalidateRouting() {
++        routingLock.lock(); routingRevision &+= 1; routingLock.unlock()
++    }
++    private func activationIsCurrent(_ epoch: Int) -> Bool {
++        routingLock.lock(); defer { routingLock.unlock() }; return routingActivation == epoch
+     }
+     func qualityNames(_ completion: @escaping (String?,String?,[GameName]) -> Void) {
+         queue.async { [self] in
+@@ -68,8 +99,11 @@ final class TranslationPackStore {
+             DispatchQueue.main.async { completion(game,pack,result) }
+         }
+     }
+-    init(root: URL? = nil) {
++    init(root: URL? = nil, ownerQueue: DispatchQueue? = nil) {
++        let owner = ownerQueue ?? DispatchQueue(label:"dev.gamelingo.pack.lookup",qos:.userInitiated)
++        queue = owner; lookupWorker = BoundedLookupWorker(queue:owner)
+         self.root = root ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("GameTranslationLibrary",isDirectory:true)
++        refreshRouting()
+         queue.async { [self] in
+             do {
+                 try FileManager.default.createDirectory(at:self.root,withIntermediateDirectories:true)
+@@ -89,7 +123,7 @@ final class TranslationPackStore {
+             } catch { state.error = "تعذر تحميل المكتبة؛ يستمر استخدام Argos"; notify() }
+         }
+     }
+-    private func notify() { let value = state; DispatchQueue.main.async { self.onChange?(value) } }
++    private func notify() { refreshRouting(); let value = state; DispatchQueue.main.async { self.onChange?(value) } }
+     private func save(_ registry: GamePackRegistry) throws {
+         let url = root.appendingPathComponent("library.json")
+         let data = try JSONEncoder().encode(registry); guard data.count <= 262144 else { throw PackFailure.size }
+@@ -109,7 +143,7 @@ final class TranslationPackStore {
+         importer.async { [self] in
+             let result = Result { () throws -> PackDatabase in
+                 let url = root.appendingPathComponent(item.id).appendingPathComponent("translations.sqlite")
+-                guard try Self.hash(url) == item.manifest.databaseSha256 else { throw PackFailure.damaged }
++                guard try Self.hash(url,check:{ if !self.activationIsCurrent(epoch) { throw CancellationError() } }) == item.manifest.databaseSha256 else { throw PackFailure.damaged }
+                 return try PackDatabase(url:url)
+             }
+             queue.async { [self] in
+@@ -123,6 +157,7 @@ final class TranslationPackStore {
+         }
+     }
+     func changeSelection(game: String?) {
++        invalidateRouting() // Reject old work immediately, even during a slow read.
+         queue.async { [self] in
+             do {
+                 let game = game.map { state.registry.aliasMap[$0] ?? $0 }
+@@ -151,6 +186,7 @@ final class TranslationPackStore {
+         }
+     }
+     func enable(_ id: String, _ enabled: Bool) {
++        invalidateRouting()
+         queue.async { [self] in
+             do {
+                 guard let at = state.registry.packs.firstIndex(where:{ $0.id == id }) else { return }
+@@ -160,6 +196,7 @@ final class TranslationPackStore {
+         }
+     }
+     func remove(_ id: String) {
++        invalidateRouting()
+         queue.async { [self] in
+             do {
+                 guard let item = state.registry.packs.first(where:{ $0.id == id }) else { return }
+@@ -200,46 +237,69 @@ final class TranslationPackStore {
+         }
+     }
+     func publication(_ id: String, origin: TranslationOrigin, fallback: TranslationFallback? = nil) -> PublishedTranslation {
+-        queue.sync { PublishedTranslation(eventID:id,game:state.registry.selectedGame,
+-            pack:state.loaded ? state.registry.packs.first{$0.manifest.gameId == state.registry.selectedGame && $0.enabled}?.id : nil,
+-            origin:origin,fallback:fallback) }
++        routingLock.lock(); defer { routingLock.unlock() }
++        return PublishedTranslation(eventID:id,game:routingGame,pack:routingPack,origin:origin,fallback:fallback)
+     }
+     func lookup(_ source: String, category: String, eventID: String?) -> String? {
+         lookupDetailed(source,category:category,eventID:eventID).text
+     }
+-    func lookupDetailed(_ source: String, category: String, eventID: String?) -> PackLookupOutcome {
++    func lookupDetailed(_ source: String, category: String, eventID: String?, isCancelled: @escaping () -> Bool = { false }) -> PackLookupOutcome {
+         let diagnostic = SessionReportRecorder.shared.token
+-        return queue.sync { [self] in
+-            if category == "dialogue", let eventID, eventIDs.get(eventID) == nil { eventIDs.put(true,for:eventID); metrics.dialogueEvents += 1 }
+-            var outcome = PackLookupOutcome(game:state.registry.selectedGame,
+-                pack:state.loaded ? state.registry.packs.first{$0.manifest.gameId == state.registry.selectedGame && $0.enabled}?.id : nil)
+-            guard let database else { outcome.fallback = .noDatabase; return outcome }
+-            let start = ProcessInfo.processInfo.systemUptime; metrics.lookups += 1
+-            defer { let ms = (ProcessInfo.processInfo.systemUptime-start)*1000; metrics.lookupTotal += ms; metrics.samples.record(ms) }
+-            do {
+-                let result = try database.lookup(source,category:category,quality:quality,diagnosticToken:diagnostic,diagnosticJob:eventID)
+-                if let text = result.text {
+-                    outcome.ocrReference = result.referenceSource
+-                    metrics.matches += 1
+-                    if result.kind == .exact { metrics.exact += 1 }
+-                    else if result.kind == .punctuationless { metrics.punctuationless += 1 }
+-                    else if result.kind == .ocrTolerant { metrics.ocrTolerant += 1 }
+-                    else if result.kind == .fuzzy { metrics.approximate += 1 }
+-                    else { metrics.normalized += 1 }
+-                    outcome.text = text; outcome.origin = result.kind == .exact ? .packExact : result.kind == .punctuationless ? .packPunctuationless : .packNormalized
+-                    if result.kind == .ocrTolerant { outcome.origin = .packOCR }
+-                    if result.kind == .fuzzy { outcome.origin = .packFuzzy }
+-                } else {
+-                    metrics.misses += 1
+-                    metrics.fallbacks += 1; if result.kind == .ambiguous { metrics.ambiguous += 1 }
+-                    outcome.fallback = TranslationFallback(rawValue:result.kind.rawValue) ?? .unsupported
+-                }
+-            } catch {
+-                metrics.fallbacks += 1; self.database = nil; state.loaded = false
+-                state.error = "تعذر قراءة الحزمة؛ يستمر استخدام Argos"; outcome.fallback = .unsupported; notify()
++        let selection = publication(eventID ?? "",origin:.argosInference)
++        let key = outputKey, start = ProcessInfo.processInfo.systemUptime
++        let probe = PipelineProbe.begin(.library); defer { PipelineProbe.end(probe) }
++        var observed = "cancelled"
++        defer { SessionReportRecorder.shared.event("pack.lookup_finished",token:diagnostic,fields:["id":eventID ?? "none","outcome":observed,"duration_ms":String((ProcessInfo.processInfo.systemUptime-start)*1000)],every:["lookupTimeout","libraryError","cancelled"].contains(observed) ? 1 : 8) }
++        do {
++            let outcome = try lookupWorker.perform(isCancelled:isCancelled) { [self] check in
++                try check()
++                guard key == outputKey else { throw CancellationError() }
++                return try lookupOnOwner(source,category:category,eventID:eventID,diagnostic:diagnostic,check:check)
+             }
++            observed = outcome.text == nil ? (outcome.fallback?.rawValue ?? "miss") : "hit"
+             return outcome
++        } catch {
++            let fallback: TranslationFallback = error is LookupWorkFailure ? (error as? LookupWorkFailure == .busy ? .lookupBusy : .lookupTimeout) : .libraryError
++            observed = error is CancellationError ? "cancelled" : fallback.rawValue
++            return PackLookupOutcome(fallback:fallback,game:selection.game,pack:selection.pack)
++        }
++    }
++    private func lookupOnOwner(_ source: String, category: String, eventID: String?, diagnostic: String?, check: @escaping () throws -> Void) throws -> PackLookupOutcome {
++        if category == "dialogue", let eventID, eventIDs.get(eventID) == nil { eventIDs.put(true,for:eventID); metrics.dialogueEvents += 1 }
++        var outcome = PackLookupOutcome(game:state.registry.selectedGame,
++            pack:state.loaded ? state.registry.packs.first{$0.manifest.gameId == state.registry.selectedGame && $0.enabled}?.id : nil)
++        guard let database else { outcome.fallback = .noDatabase; return outcome }
++        let start = ProcessInfo.processInfo.systemUptime; metrics.lookups += 1
++        defer { let ms = (ProcessInfo.processInfo.systemUptime-start)*1000; metrics.lookupTotal += ms; metrics.samples.record(ms) }
++        do {
++#if DEBUG
++            try beforeLookupForTesting?()
++#endif
++            let result = try database.lookup(source,category:category,quality:quality,diagnosticToken:diagnostic,diagnosticJob:eventID,check:check)
++            if let text = result.text {
++                outcome.ocrReference = result.referenceSource
++                metrics.matches += 1
++                if result.kind == .exact { metrics.exact += 1 }
++                else if result.kind == .punctuationless { metrics.punctuationless += 1 }
++                else if result.kind == .ocrTolerant { metrics.ocrTolerant += 1 }
++                else if result.kind == .fuzzy { metrics.approximate += 1 }
++                else { metrics.normalized += 1 }
++                outcome.text = text; outcome.origin = result.kind == .exact ? .packExact : result.kind == .punctuationless ? .packPunctuationless : .packNormalized
++                if result.kind == .ocrTolerant { outcome.origin = .packOCR }
++                if result.kind == .fuzzy { outcome.origin = .packFuzzy }
++            } else {
++                metrics.misses += 1
++                metrics.fallbacks += 1; if result.kind == .ambiguous { metrics.ambiguous += 1 }
++                outcome.fallback = TranslationFallback(rawValue:result.kind.rawValue) ?? .unsupported
++            }
++        } catch {
++            // Timeouts/cancellation/transient protected-file errors do not
++            // unload a healthy pack or require a foreground reactivation.
++            try check()
++            if error is LookupWorkFailure || error is CancellationError { throw error }
++            metrics.fallbacks += 1; outcome.fallback = .libraryError
+         }
++        return outcome
+     }
+     func selfTest(_ completion: @escaping (PackSelfTest) -> Void) {
+         queue.async { [self] in
+diff --git a/iOS/GameLingo/VideoProcessing/FramePipeline.swift b/iOS/GameLingo/VideoProcessing/FramePipeline.swift
+index 79a6014..552af29 100644
+--- a/iOS/GameLingo/VideoProcessing/FramePipeline.swift
++++ b/iOS/GameLingo/VideoProcessing/FramePipeline.swift
+@@ -306,7 +306,9 @@ final class FramePipeline {
+     func configure(mode: PerformanceMode, thermal: Int, lowPower: Bool) {
+         queue.async { [self] in self.mode = mode; self.thermal = thermal; self.lowPower = lowPower }
+     }
+-    func setBackground(_ value: Bool) { queue.async { [self] in isBackground = value; ocr.setBackground(value) } }
++    func setBackground(_ value: Bool) {
++        queue.async { [self] in isBackground = value; ocr.setBackground(value); spatial.setBackground(value) }
++    }
+     func configureAdvanced(_ value: AdvancedSettings) {
+         queue.async { [self] in
+             if advanced != value { advancedEpoch &+= 1; translations = BoundedLRU(capacity:8) }
+@@ -408,7 +410,7 @@ final class FramePipeline {
+         sourceStalled = false
+         lastSample = now; metrics.frames &+= 1; metrics.dropped = dropped
+         metrics.lastFrameAt = received
+-        if previewEnabled || previewRequested {
++        if !isBackground && (previewEnabled || previewRequested) {
+             previewRequested = false
+             let lines = setupRequested ? (try? ocr.menuLines(buffer,roi:setupRegion)) ?? [] : []
+             setupRequested = false
+@@ -736,11 +738,13 @@ final class FramePipeline {
+         let currentTicket = currentMenu.ticket, currentGeneration = currentMenu.generation
+         if currentTicket != nil && !currentMenu.stable { return }
+         menuWorking = true; let epoch = menuEpoch, run = runID, key = menu.id+"|"+line.text
++        let sourceKey = translator.packs?.outputKey ?? ""
+         translator.translate(line.text,category:"menu") { [weak self] result,_ in
+             guard let self else { return }
+             self.queue.async {
+                 self.menuWorking = false
+                 guard self.isActive(), self.menuEpoch == epoch, self.runID == run, self.menuIdentity == menu.id,
++                      sourceKey == (self.translator.packs?.outputKey ?? ""),
+                       ProcessInfo.processInfo.systemUptime-self.menuLastSeen < 1.5 else { return }
+                 if let ticket = currentTicket {
+                     guard self.currentMenu.accepts(ticket:ticket,generation:currentGeneration,source:line.text,now:ProcessInfo.processInfo.systemUptime) else { return }
+diff --git a/iOS/GameLingo/VideoProcessing/SpatialUIPipeline.swift b/iOS/GameLingo/VideoProcessing/SpatialUIPipeline.swift
+index b5f7053..c54fd75 100644
+--- a/iOS/GameLingo/VideoProcessing/SpatialUIPipeline.swift
++++ b/iOS/GameLingo/VideoProcessing/SpatialUIPipeline.swift
+@@ -70,6 +70,7 @@ final class SpatialUIPipeline {
+         }
+     }
+     func memoryPressure() { queue.async { self.store?.releaseMemory(); self.failures = BoundedLRU(capacity:64) } }
++    func setBackground(_ value: Bool) { queue.async { self.ocr.setBackground(value) } }
+     func invalidate() { queue.async { self.clear() } }
+     func setEnabled(_ value: Bool) {
+         lock.lock(); let changed = enabled != value; enabled = value; lock.unlock()
+@@ -175,6 +176,7 @@ final class SpatialUIPipeline {
+             !screen.elements.contains(where:{$0.normalized == SpatialRecognition.key(row.text)}) && failures.get(self.version+row.text) == nil
+         }) else { return }
+         let id = epoch, game = game, version = version
++        let sourceKey = translator.packs?.outputKey ?? ""
+         let diagnostic = diagnosticToken
+         SessionReportRecorder.shared.event("spatial.translation_submit",token:diagnostic,fields:["screen":screen.id,"source":SessionReportRecorder.safeText(row.text),"confidence":String(row.confidence),"box":"\(row.box.x),\(row.box.y),\(row.box.w),\(row.box.h)"])
+         working = true
+@@ -183,6 +185,7 @@ final class SpatialUIPipeline {
+             self.queue.async {
+                 self.working = false
+                 guard self.active, self.epoch == id, self.game == game, self.version == version,
++                      sourceKey == (self.translator.packs?.outputKey ?? ""),
+                       ProcessInfo.processInfo.systemUptime-self.lastScan < 1.6,
+                       self.rows.contains(where:{SpatialRecognition.key($0.text) == SpatialRecognition.key(row.text) && abs($0.box.y-row.box.y)<0.035}) else { SessionReportRecorder.shared.event("spatial.stale_completion",token:diagnostic); self.translateNext(); return }
+                 if case .success(let decision) = result, SpatialTarget.valid(source:row.text,target:decision.text) {
+diff --git a/iOS/GameLingo/Views/TranslationSettingsView.swift b/iOS/GameLingo/Views/TranslationSettingsView.swift
+index 77c60a9..b020c10 100644
+--- a/iOS/GameLingo/Views/TranslationSettingsView.swift
++++ b/iOS/GameLingo/Views/TranslationSettingsView.swift
+@@ -59,7 +59,6 @@ struct BackgroundExperimentView: View {
+         Form {
+             Section("تشغيل الجلسة والخلفية") {
+                 Toggle("تجربة الصوت الصامت في الخلفية",isOn:$model.settings.advanced.backgroundAudio)
+-                    .onChange(of:model.settings.advanced.backgroundAudio) { _ in model.updateBackgroundExperiment() }
+                 Text(model.sessionStatus)
+                 Text(model.audioStatus).font(.footnote)
+                 Text("اختياري وتجريبي. لا يشغّل صوت PS5 ولا يعرض الفيديو. قد يعلّق iOS التطبيق أو يمنع الاستئناف أثناء القفل. نجاح التجربة يُقاس بوصول جمل جديدة إلى TCL؛ ظهور جلسة صوت لا يثبت ذلك.").font(.footnote).foregroundColor(.secondary)
+diff --git a/iOS/GameLingoTests/PackIntegrationTests.swift b/iOS/GameLingoTests/PackIntegrationTests.swift
+index 8d247d4..e12fdab 100644
+--- a/iOS/GameLingoTests/PackIntegrationTests.swift
++++ b/iOS/GameLingoTests/PackIntegrationTests.swift
+@@ -9,6 +9,106 @@ import CoreVideo
+ @testable import GameLingo
+ 
+ final class PackIntegrationTests: XCTestCase {
++    func testSourceSwitchRejectsAnInFlightLibraryResult() async throws {
++        let owner = DispatchQueue(label:"pack.switch.integration")
++        let store = TranslationPackStore(root:try folder(),ownerQueue:owner)
++        try await importFile(pack(),to:store); store.changeSelection(game:"fixture"); try await waitLoaded(store)
++        let translator = OfflineTranslator(packs:store)
++        let gate = DispatchSemaphore(value:0)
++        owner.async { _ = gate.wait(timeout:.now()+3) }
++        defer { gate.signal() }
++        let done = expectation(description:"Old source result is cancelled")
++        done.assertForOverFulfill = true
++        translator.translateDetailed("Move now.",eventID:"old-source") { result,_ in
++            if case .failure(let error) = result { XCTAssertTrue(error is CancellationError) }
++            else { XCTFail("Old library result escaped source switch") }
++            done.fulfill()
++        }
++        for _ in 0..<40 {
++            if store.lookupInFlight { break }
++            try await Task.sleep(nanoseconds:1_000_000)
++        }
++        XCTAssertTrue(store.lookupInFlight,"Fixture must exercise an admitted, in-flight lookup")
++        store.changeSelection(game:nil)
++        gate.signal()
++        await fulfillment(of:[done],timeout:2)
++        let stoppedSelection = await state(store)
++        XCTAssertNil(stoppedSelection.registry.selectedGame)
++    }
++    func testRecoverableLibraryErrorUsesNormalTranslatorAndNextLookupRecovers() async throws {
++        let owner = DispatchQueue(label:"pack.error.integration")
++        let store = TranslationPackStore(root:try folder(),ownerQueue:owner)
++        try await importFile(pack(),to:store); store.changeSelection(game:"fixture"); try await waitLoaded(store)
++        let model = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"en_ar",withExtension:nil))
++        let translator = OfflineTranslator(folder:model,packs:store)
++        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void,Error>) in translator.load { c.resume(with:$0) } }
++#if DEBUG
++        owner.sync { store.beforeLookupForTesting = { throw PackFailure.unavailable } }
++        defer { owner.sync { store.beforeLookupForTesting = nil } }
++        let decision: TranslationDecision = try await withCheckedThrowingContinuation { c in
++            translator.translateDetailed("Move now.",eventID:"read-error") { result,_ in c.resume(with:result) }
++        }
++        XCTAssertEqual(decision.origin,.argosInference); XCTAssertEqual(decision.fallback,.libraryError)
++        XCTAssertNotNil(store.publication("test",origin:.rule).pack)
++        owner.sync { store.beforeLookupForTesting = nil }
++        XCTAssertEqual(store.lookup("Move now.",category:"dialogue",eventID:"recovered"),"تحرك الآن.")
++#else
++        throw XCTSkip("Requires the DEBUG lookup fault-injection seam")
++#endif
++    }
++    func testLookupQueueTimeoutFallsBackWithoutUnloadingPackAndMetadataNeverWaits() async throws {
++        let owner = DispatchQueue(label:"pack.timeout.integration")
++        let store = TranslationPackStore(root:try folder(),ownerQueue:owner)
++        try await importFile(pack(),to:store); store.changeSelection(game:"fixture"); try await waitLoaded(store)
++        let model = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"en_ar",withExtension:nil))
++        let translator = OfflineTranslator(folder:model,packs:store)
++        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void,Error>) in translator.load { c.resume(with:$0) } }
++        let gate = DispatchSemaphore(value:0)
++        owner.async { _ = gate.wait(timeout:.now()+10) }
++        defer { gate.signal() }
++        let start = ProcessInfo.processInfo.systemUptime
++        let originalKey = store.outputKey
++        XCTAssertEqual(store.publication("test",origin:.rule).game,"fixture")
++        XCTAssertFalse(store.spatialVersion.isEmpty)
++        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime-start,1,"Metadata must not drain the blocked owner queue")
++        let decision: TranslationDecision = try await withCheckedThrowingContinuation { c in
++            translator.translateDetailed("Move now.",eventID:"timeout") { result,_ in c.resume(with:result) }
++        }
++        XCTAssertEqual(decision.origin,.argosInference)
++        XCTAssertEqual(decision.fallback,.lookupTimeout)
++        XCTAssertNotNil(store.publication("test",origin:.rule).pack,"Timeout must not detach the selected pack")
++        store.changeSelection(game:nil)
++        XCTAssertNotEqual(store.outputKey,originalKey,"Switch invalidates old work before queued SQLite can finish")
++        gate.signal(); owner.sync {}
++        _ = await state(store)
++        XCTAssertNil(store.publication("test",origin:.rule).pack)
++        store.changeSelection(game:"fixture"); try await waitLoaded(store)
++        XCTAssertEqual(store.lookup("Move now.",category:"dialogue",eventID:"recovered"),"تحرك الآن.")
++    }
++
++    func testCancellationOfLibraryRequestCannotPublishAndDoesNotDisableLibrary() async throws {
++        let owner = DispatchQueue(label:"pack.cancel.integration")
++        let store = TranslationPackStore(root:try folder(),ownerQueue:owner)
++        try await importFile(pack(),to:store); store.changeSelection(game:"fixture"); try await waitLoaded(store)
++        let cancelled = store.lookupDetailed("Move now.",category:"dialogue",eventID:"cancelled",isCancelled:{true})
++        XCTAssertNil(cancelled.text)
++        XCTAssertNotNil(store.publication("test",origin:.rule).pack)
++        let translator = OfflineTranslator(packs:store)
++        let gate = DispatchSemaphore(value:0)
++        owner.async { _ = gate.wait(timeout:.now()+3) }
++        defer { gate.signal() }
++        let done = expectation(description:"Cancelled library translation completes once")
++        done.assertForOverFulfill = true
++        translator.translateDetailed("Move now.",eventID:"old") { result,_ in
++            if case .failure(let error) = result { XCTAssertTrue(error is CancellationError) }
++            else { XCTFail("Cancelled request published a result") }
++            done.fulfill()
++        }
++        translator.cancel()
++        await fulfillment(of:[done],timeout:2)
++        gate.signal(); owner.sync {}
++        XCTAssertEqual(store.lookup("Move now.",category:"dialogue",eventID:"new"),"تحرك الآن.")
++    }
+     @MainActor func testVerifiedAliasReopensPackAndPublishesItsActualTranslation() async throws {
+         let root = try folder(), store = TranslationPackStore(root:root.appendingPathComponent("packs"))
+         try await importFile(pack(),to:store)
+diff --git a/iOS/GameLingo/Core/BoundedLookupWorker.swift b/iOS/GameLingo/Core/BoundedLookupWorker.swift
+new file mode 100644
+--- /dev/null
++++ b/iOS/GameLingo/Core/BoundedLookupWorker.swift
+@@ -0,0 +1,64 @@
++import Foundation
++
++enum LookupWorkFailure: Error, Equatable { case busy, timedOut }
++
++/// A single admitted operation, including queue wait. A timed-out operation
++/// retains its slot until it exits, so a stuck filesystem cannot grow a backlog.
++final class BoundedLookupWorker {
++    private let queue: DispatchQueue
++    private let lock = NSLock()
++    private var busy = false
++    init(queue: DispatchQueue) { self.queue = queue }
++    var inFlight: Bool { lock.lock(); defer { lock.unlock() }; return busy }
++
++    func perform<Value>(timeout: Double = 0.08, isCancelled: @escaping () -> Bool = { false },
++                        operation: @escaping (@escaping () throws -> Void) throws -> Value) throws -> Value {
++        if isCancelled() { throw CancellationError() }
++        lock.lock()
++        guard !busy else { lock.unlock(); throw LookupWorkFailure.busy }
++        busy = true; lock.unlock()
++        let ticket = LookupWorkTicket<Value>(timeout:timeout,isCancelled:isCancelled)
++        queue.async { [self] in
++            let result = Result { () throws -> Value in
++                try ticket.check()
++                let value = try operation(ticket.check)
++                try ticket.check()
++                return value
++            }
++            lock.lock(); busy = false; lock.unlock()
++            ticket.complete(result)
++        }
++        return try ticket.wait()
++    }
++}
++
++private final class LookupWorkTicket<Value> {
++    private let deadline: Double
++    private let isCancelled: () -> Bool
++    private let lock = NSLock()
++    private let ready = DispatchSemaphore(value:0)
++    private var result: Result<Value,Error>?
++    private var retired = false
++    init(timeout: Double, isCancelled: @escaping () -> Bool) {
++        deadline = ProcessInfo.processInfo.systemUptime+max(0,timeout)
++        self.isCancelled = isCancelled
++    }
++    func check() throws {
++        if isCancelled() { throw CancellationError() }
++        lock.lock(); let old = retired; lock.unlock()
++        if old || ProcessInfo.processInfo.systemUptime >= deadline { throw LookupWorkFailure.timedOut }
++    }
++    func complete(_ value: Result<Value,Error>) {
++        lock.lock(); if !retired { result = value }; lock.unlock(); ready.signal()
++    }
++    func wait() throws -> Value {
++        defer { lock.lock(); retired = true; result = nil; lock.unlock() }
++        while true {
++            try check()
++            lock.lock(); let value = result; lock.unlock()
++            if let value { return try value.get() }
++            let remaining = max(0,deadline-ProcessInfo.processInfo.systemUptime)
++            _ = ready.wait(timeout:.now()+min(0.005,remaining))
++        }
++    }
++}
+diff --git a/iOS/CoreTests/BoundedLookupWorkerTests.swift b/iOS/CoreTests/BoundedLookupWorkerTests.swift
+new file mode 100644
+--- /dev/null
++++ b/iOS/CoreTests/BoundedLookupWorkerTests.swift
+@@ -0,0 +1,64 @@
++import XCTest
++@testable import LingoCore
++
++final class BoundedLookupWorkerTests: XCTestCase {
++    func testHitMissAndRecoverableErrorLeaveWorkerReusable() throws {
++        let worker = BoundedLookupWorker(queue:DispatchQueue(label:"lookup.fixture"))
++        let hit: String? = try worker.perform(timeout:1) { check in try check(); return "ترجمة" }
++        XCTAssertEqual(hit,"ترجمة")
++        let miss: String? = try worker.perform(timeout:1) { _ in nil }
++        XCTAssertNil(miss)
++        XCTAssertThrowsError(try worker.perform(timeout:1) { _ -> String in throw PackFailure.unavailable })
++        XCTAssertEqual(try worker.perform(timeout:1) { _ in 7 },7)
++        XCTAssertFalse(worker.inFlight)
++    }
++
++    func testQueueWaitIsBoundedAndTimedOutRequestNeverRuns() throws {
++        let queue = DispatchQueue(label:"lookup.blocked.fixture")
++        let release = DispatchSemaphore(value:0)
++        queue.async { _ = release.wait(timeout:.now()+3) }
++        defer { release.signal(); queue.sync {} }
++        let worker = BoundedLookupWorker(queue:queue)
++        let start = ProcessInfo.processInfo.systemUptime
++        XCTAssertThrowsError(try worker.perform(timeout:0.02) { _ -> Int in
++            XCTFail("Expired queued lookup must not touch SQLite"); return 1
++        }) { XCTAssertEqual($0 as? LookupWorkFailure,.timedOut) }
++        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime-start,1)
++        XCTAssertTrue(worker.inFlight)
++        for _ in 0..<50 {
++            XCTAssertThrowsError(try worker.perform { _ in 2 }) { XCTAssertEqual($0 as? LookupWorkFailure,.busy) }
++        }
++    }
++
++    func testLateResultCannotReplaceNewerRequest() throws {
++        let queue = DispatchQueue(label:"lookup.late.fixture")
++        let release = DispatchSemaphore(value:0)
++        let worker = BoundedLookupWorker(queue:queue)
++        defer { release.signal(); queue.sync {} }
++        XCTAssertThrowsError(try worker.perform(timeout:0.03) { _ in
++            _ = release.wait(timeout:.now()+3)
++            return "old subtitle"
++        }) { XCTAssertEqual($0 as? LookupWorkFailure,.timedOut) }
++        release.signal(); queue.sync {}
++        XCTAssertEqual(try worker.perform(timeout:1) { _ in "new subtitle" },"new subtitle")
++    }
++
++    func testCancellationBeforeAndDuringWorkIsNotASuccess() throws {
++        let worker = BoundedLookupWorker(queue:DispatchQueue(label:"lookup.cancel.fixture"))
++        XCTAssertThrowsError(try worker.perform(isCancelled:{true}) { _ -> Int in XCTFail(); return 1 }) {
++            XCTAssertTrue($0 is CancellationError)
++        }
++        let flag = CancellationFlag()
++        XCTAssertThrowsError(try worker.perform(timeout:1,isCancelled:{flag.value}) { check -> Int in
++            flag.cancel(); try check(); return 1
++        }) { XCTAssertTrue($0 is CancellationError) }
++        XCTAssertEqual(try worker.perform(timeout:1) { _ in 2 },2)
++    }
++}
++
++private final class CancellationFlag {
++    private let lock = NSLock()
++    private var cancelled = false
++    var value: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
++    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
++}

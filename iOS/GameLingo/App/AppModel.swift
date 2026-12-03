@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
             do { try settings.save() } catch { errorMessage = error.localizedDescription }
             pipeline.configure(mode:settings.mode,thermal:ProcessInfo.processInfo.thermalState.rawValue,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
             if oldValue.advanced != settings.advanced { pipeline.configureAdvanced(settings.advanced) }
+            if oldValue.advanced.backgroundAudio != settings.advanced.backgroundAudio && !applyingProfile { updateBackgroundExperiment() }
             if oldValue.display != settings.display || oldValue.advanced.showSpeakers != settings.advanced.showSpeakers || oldValue.advanced.speakerColor != settings.advanced.speakerColor { scheduleStyle() }
             saveCurrentProfile()
         }
@@ -152,6 +153,8 @@ final class AppModel: ObservableObject {
     private var profileStore: GameProfileStore?
     private var applyingProfile = false
     private var profileReady = false
+    private var retainedProfileBackgroundAudio: Bool?
+    private var configuredPackKey = ""
     private var profileSelection: String?
     private var regionTicket: UUID?
     private var regionGame: String?
@@ -184,9 +187,10 @@ final class AppModel: ObservableObject {
     let hub = TVHub()
     let remote = RemotePlayService()
     private let outputFence = DeliveryFence()
-    private lazy var pipeline = FramePipeline(translator:translator,publish:{ [weak self,fence = self.outputFence] message in
+    private lazy var pipeline = FramePipeline(translator:translator,publish:{ [weak self,fence = self.outputFence,packs = self.packLibrary.store] message in
         let epoch = fence.snapshot()
-        DispatchQueue.main.async { if fence.accepts(epoch) { self?.route(message) } }
+        let sourceKey = packs.outputKey
+        DispatchQueue.main.async { if fence.accepts(epoch) && sourceKey == packs.outputKey { self?.route(message) } }
     })
 #if DEBUG
     func settlePipelineConfiguration() async {
@@ -234,6 +238,7 @@ final class AppModel: ObservableObject {
     }
     private func optionsSnapshot() -> GameOptions {
         var value = gameOptions; value.display = settings.display; value.dialogueRegion = settings.roi; value.advanced = settings.advanced; value.quality = quality
+        if let saved = retainedProfileBackgroundAudio { value.advanced.backgroundAudio = saved }
         value.packEnabled = packLibrary.state.registry.packs.first(where:{$0.manifest.gameId == currentGame})?.enabled ?? gameOptions.packEnabled
         return value
     }
@@ -246,7 +251,8 @@ final class AppModel: ObservableObject {
         guard !applyingProfile else { return }
         let id = game ?? "general"
         guard !profileReady || currentGame != id else { return }
-        if running { stop(reason:"توقفت الجلسة لتبديل ملف اللعبة") }
+        // A translation scope change retires subtitles, never the live Remote
+        // Play, audio or WSS session. Their owner is the user's session intent.
         regionTicket = nil; regionGame = nil; hub.publish(TVProtocol.envelope("roi_edit_end"))
         preview(false); pipeline.interrupt(); translator.cancel()
         outputFence.invalidate()
@@ -257,17 +263,21 @@ final class AppModel: ObservableObject {
             var migration = optionsSnapshot(); migration.packEnabled = packEnabled
             try profileStore.ensure(id,title:title,migration:migration,packEnabled:packEnabled)
             let value = profileStore.profile(id)!.effective
+            retainedProfileBackgroundAudio = policy.wanted ? value.advanced.backgroundAudio : nil
             applyingProfile = true; profileReady = true; currentGame = id; gameOptions = value
             var display = value.display
             display.revision = max(settings.display.revision+1,Int64(Date().timeIntervalSince1970*1000))
-            settings.display = display; settings.roi = value.dialogueRegion; settings.advanced = value.advanced; quality = value.quality
+            settings.display = display; settings.roi = value.dialogueRegion
+            settings.advanced = policy.profileAdvanced(value.advanced,current:settings.advanced)
+            quality = value.quality
             applyingProfile = false; profileReady = true; gameProfiles = profileStore.profiles
             configureMenuOptions()
             pipeline.configureRegion(value.dialogueRegion,manual:value.manualDialogueRegion)
+            pipeline.configureSpatial(game:id,version:packLibrary.store.spatialVersion)
             if let pack = packLibrary.state.registry.packs.first(where:{$0.manifest.gameId == id}), pack.enabled != value.packEnabled { packLibrary.store.enable(pack.id,value.packEnabled) }
         } catch { applyingProfile = false; errorMessage = error.localizedDescription }
     }
-    func selectGame(_ id: String) { if running { stop(reason:"توقفت الجلسة لتبديل اللعبة") }; packLibrary.store.changeSelection(game:id == "general" ? nil : id) }
+    func selectGame(_ id: String) { packLibrary.store.changeSelection(game:id == "general" ? nil : id) }
     func linkPackToCurrentGame(_ pack: InstalledGamePack) {
         guard !running, currentGame != "general", currentGame != pack.manifest.gameId, let profileStore else { return }
         do {
@@ -537,6 +547,13 @@ final class AppModel: ObservableObject {
         }
         packLibrary.onNamesChanged = { [weak self] names in
             guard let self else { return }
+            let key = self.packLibrary.store.outputKey
+            if key != self.configuredPackKey {
+                self.configuredPackKey = key; self.outputFence.invalidate()
+                self.configureMenuOptions()
+                self.pipeline.configureSpatial(game:self.packLibrary.state.registry.selectedGame ?? "general",version:self.packLibrary.store.spatialVersion)
+                SessionReportRecorder.shared.event("translation.source_changed",token:self.diagnosticToken,fields:["game":self.packLibrary.state.registry.selectedGame ?? "general","library_loaded":String(self.packLibrary.state.loaded),"wanted":String(self.policy.wanted),"audio_active":String(self.policy.audioActive)])
+            }
             self.pipeline.configureGameAliases(self.packLibrary.state.registry.aliasMap)
             self.activateProfile(self.packLibrary.state.registry.selectedGame)
             self.namesLibrary.select(self.packLibrary.state.registry.selectedGame)
@@ -595,6 +612,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let wasInterrupted = self.policy.interrupted
             self.audioStatus = text; self.policy.audioActive = active; self.policy.interrupted = interrupted
+            SessionReportRecorder.shared.event("audio.state",token:self.diagnosticToken,fields:["active":String(active),"interrupted":String(interrupted),"wanted":String(self.policy.wanted),"foreground":String(self.policy.foreground)])
             if interrupted && !wasInterrupted && self.policy.wanted { self.audioInterruptions += 1; self.recordSession("audio.interruption",text) }
             if active && wasInterrupted { self.recordSession("audio.restored",text) }
             if active { self.endExecutionGrace() }
@@ -714,6 +732,8 @@ final class AppModel: ObservableObject {
         measurement.sample(now:now,active:running,rss:usage.residentBytes,cpu:usage.cpu,battery:Double(battery),charge:UIDevice.current.batteryState.rawValue,thermal:thermal.rawValue,processing:streamConnected && pipelineActive)
         batteryUsed = measurement.batteryDelta
         if let token = diagnosticToken, diagnosticStoppedAt.map({now-$0 <= 120}) ?? true {
+            SessionReportRecorder.shared.event("pipeline.progress",token:token,fields:["foreground":String(policy.foreground),"wanted":String(policy.wanted),"audio_active":String(policy.audioActive),"audio_interrupted":String(policy.interrupted),"can_execute":String(policy.canExecute),"source":packLibrary.store.publication("",origin:.rule).pack == nil ? "normal" : "library","frame_arrival_age_s":String(pipeline.frameAge),"last_ocr_uptime":metrics.lastOCRAt.map { String($0) } ?? "none","last_publication_uptime":metrics.lastTranslationAt.map { String($0) } ?? "none","translation_depth":String(metrics.queueDepth),"library_inflight":String(packLibrary.store.lookupInFlight)],every:15)
+            SessionReportRecorder.shared.event("pipeline.stages",token:token,fields:PipelineProbe.progress,every:15)
             SessionReportRecorder.shared.resource(DiagnosticResource(uptime:now,cpuOneCorePercent:usage.cpu,battery:battery >= 0 ? Double(battery) : nil,rssBytes:usage.residentBytes,active:running,charge:UIDevice.current.batteryState.rawValue,thermal:thermal.rawValue,queueDepth:metrics.queueDepth,contextEntries:metrics.contextEntries),token:token)
             SessionReportRecorder.shared.update(token:token,metadata:["post_stop_seconds":diagnosticStoppedAt.map{String(max(0,now-$0))} ?? "not_stopped","control_receipts":ControlCommandReceipt.diagnosticSummary(since:sessionStarted),"final_game":currentGame])
             if now-lastReportCheckpoint >= 30 { lastReportCheckpoint = now; checkpointDiagnostics() }
@@ -870,6 +890,7 @@ final class AppModel: ObservableObject {
         if policy.wanted { audio.recover(foreground:true); recoverSession() }
     }
     func updateBackgroundExperiment() {
+        retainedProfileBackgroundAudio = nil // An explicit preference change owns this setting.
         policy.experimentalAudio = settings.advanced.backgroundAudio
         if policy.wanted && policy.experimentalAudio { audio.start() }
         else { audio.stop() }

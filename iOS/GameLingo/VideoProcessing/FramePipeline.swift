@@ -306,7 +306,9 @@ final class FramePipeline {
     func configure(mode: PerformanceMode, thermal: Int, lowPower: Bool) {
         queue.async { [self] in self.mode = mode; self.thermal = thermal; self.lowPower = lowPower }
     }
-    func setBackground(_ value: Bool) { queue.async { [self] in isBackground = value; ocr.setBackground(value) } }
+    func setBackground(_ value: Bool) {
+        queue.async { [self] in isBackground = value; ocr.setBackground(value); spatial.setBackground(value) }
+    }
     func configureAdvanced(_ value: AdvancedSettings) {
         queue.async { [self] in
             if advanced != value { advancedEpoch &+= 1; translations = BoundedLRU(capacity:8) }
@@ -408,7 +410,7 @@ final class FramePipeline {
         sourceStalled = false
         lastSample = now; metrics.frames &+= 1; metrics.dropped = dropped
         metrics.lastFrameAt = received
-        if previewEnabled || previewRequested {
+        if !isBackground && (previewEnabled || previewRequested) {
             previewRequested = false
             let lines = setupRequested ? (try? ocr.menuLines(buffer,roi:setupRegion)) ?? [] : []
             setupRequested = false
@@ -736,11 +738,13 @@ final class FramePipeline {
         let currentTicket = currentMenu.ticket, currentGeneration = currentMenu.generation
         if currentTicket != nil && !currentMenu.stable { return }
         menuWorking = true; let epoch = menuEpoch, run = runID, key = menu.id+"|"+line.text
+        let sourceKey = translator.packs?.outputKey ?? ""
         translator.translate(line.text,category:"menu") { [weak self] result,_ in
             guard let self else { return }
             self.queue.async {
                 self.menuWorking = false
                 guard self.isActive(), self.menuEpoch == epoch, self.runID == run, self.menuIdentity == menu.id,
+                      sourceKey == (self.translator.packs?.outputKey ?? ""),
                       ProcessInfo.processInfo.systemUptime-self.menuLastSeen < 1.5 else { return }
                 if let ticket = currentTicket {
                     guard self.currentMenu.accepts(ticket:ticket,generation:currentGeneration,source:line.text,now:ProcessInfo.processInfo.systemUptime) else { return }

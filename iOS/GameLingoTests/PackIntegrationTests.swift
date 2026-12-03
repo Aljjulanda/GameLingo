@@ -9,6 +9,106 @@ import CoreVideo
 @testable import GameLingo
 
 final class PackIntegrationTests: XCTestCase {
+    func testSourceSwitchRejectsAnInFlightLibraryResult() async throws {
+        let owner = DispatchQueue(label:"pack.switch.integration")
+        let store = TranslationPackStore(root:try folder(),ownerQueue:owner)
+        try await importFile(pack(),to:store); store.changeSelection(game:"fixture"); try await waitLoaded(store)
+        let translator = OfflineTranslator(packs:store)
+        let gate = DispatchSemaphore(value:0)
+        owner.async { _ = gate.wait(timeout:.now()+3) }
+        defer { gate.signal() }
+        let done = expectation(description:"Old source result is cancelled")
+        done.assertForOverFulfill = true
+        translator.translateDetailed("Move now.",eventID:"old-source") { result,_ in
+            if case .failure(let error) = result { XCTAssertTrue(error is CancellationError) }
+            else { XCTFail("Old library result escaped source switch") }
+            done.fulfill()
+        }
+        for _ in 0..<40 {
+            if store.lookupInFlight { break }
+            try await Task.sleep(nanoseconds:1_000_000)
+        }
+        XCTAssertTrue(store.lookupInFlight,"Fixture must exercise an admitted, in-flight lookup")
+        store.changeSelection(game:nil)
+        gate.signal()
+        await fulfillment(of:[done],timeout:2)
+        let stoppedSelection = await state(store)
+        XCTAssertNil(stoppedSelection.registry.selectedGame)
+    }
+    func testRecoverableLibraryErrorUsesNormalTranslatorAndNextLookupRecovers() async throws {
+        let owner = DispatchQueue(label:"pack.error.integration")
+        let store = TranslationPackStore(root:try folder(),ownerQueue:owner)
+        try await importFile(pack(),to:store); store.changeSelection(game:"fixture"); try await waitLoaded(store)
+        let model = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"en_ar",withExtension:nil))
+        let translator = OfflineTranslator(folder:model,packs:store)
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void,Error>) in translator.load { c.resume(with:$0) } }
+#if DEBUG
+        owner.sync { store.beforeLookupForTesting = { throw PackFailure.unavailable } }
+        defer { owner.sync { store.beforeLookupForTesting = nil } }
+        let decision: TranslationDecision = try await withCheckedThrowingContinuation { c in
+            translator.translateDetailed("Move now.",eventID:"read-error") { result,_ in c.resume(with:result) }
+        }
+        XCTAssertEqual(decision.origin,.argosInference); XCTAssertEqual(decision.fallback,.libraryError)
+        XCTAssertNotNil(store.publication("test",origin:.rule).pack)
+        owner.sync { store.beforeLookupForTesting = nil }
+        XCTAssertEqual(store.lookup("Move now.",category:"dialogue",eventID:"recovered"),"تحرك الآن.")
+#else
+        throw XCTSkip("Requires the DEBUG lookup fault-injection seam")
+#endif
+    }
+    func testLookupQueueTimeoutFallsBackWithoutUnloadingPackAndMetadataNeverWaits() async throws {
+        let owner = DispatchQueue(label:"pack.timeout.integration")
+        let store = TranslationPackStore(root:try folder(),ownerQueue:owner)
+        try await importFile(pack(),to:store); store.changeSelection(game:"fixture"); try await waitLoaded(store)
+        let model = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"en_ar",withExtension:nil))
+        let translator = OfflineTranslator(folder:model,packs:store)
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void,Error>) in translator.load { c.resume(with:$0) } }
+        let gate = DispatchSemaphore(value:0)
+        owner.async { _ = gate.wait(timeout:.now()+10) }
+        defer { gate.signal() }
+        let start = ProcessInfo.processInfo.systemUptime
+        let originalKey = store.outputKey
+        XCTAssertEqual(store.publication("test",origin:.rule).game,"fixture")
+        XCTAssertFalse(store.spatialVersion.isEmpty)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime-start,1,"Metadata must not drain the blocked owner queue")
+        let decision: TranslationDecision = try await withCheckedThrowingContinuation { c in
+            translator.translateDetailed("Move now.",eventID:"timeout") { result,_ in c.resume(with:result) }
+        }
+        XCTAssertEqual(decision.origin,.argosInference)
+        XCTAssertEqual(decision.fallback,.lookupTimeout)
+        XCTAssertNotNil(store.publication("test",origin:.rule).pack,"Timeout must not detach the selected pack")
+        store.changeSelection(game:nil)
+        XCTAssertNotEqual(store.outputKey,originalKey,"Switch invalidates old work before queued SQLite can finish")
+        gate.signal(); owner.sync {}
+        _ = await state(store)
+        XCTAssertNil(store.publication("test",origin:.rule).pack)
+        store.changeSelection(game:"fixture"); try await waitLoaded(store)
+        XCTAssertEqual(store.lookup("Move now.",category:"dialogue",eventID:"recovered"),"تحرك الآن.")
+    }
+
+    func testCancellationOfLibraryRequestCannotPublishAndDoesNotDisableLibrary() async throws {
+        let owner = DispatchQueue(label:"pack.cancel.integration")
+        let store = TranslationPackStore(root:try folder(),ownerQueue:owner)
+        try await importFile(pack(),to:store); store.changeSelection(game:"fixture"); try await waitLoaded(store)
+        let cancelled = store.lookupDetailed("Move now.",category:"dialogue",eventID:"cancelled",isCancelled:{true})
+        XCTAssertNil(cancelled.text)
+        XCTAssertNotNil(store.publication("test",origin:.rule).pack)
+        let translator = OfflineTranslator(packs:store)
+        let gate = DispatchSemaphore(value:0)
+        owner.async { _ = gate.wait(timeout:.now()+3) }
+        defer { gate.signal() }
+        let done = expectation(description:"Cancelled library translation completes once")
+        done.assertForOverFulfill = true
+        translator.translateDetailed("Move now.",eventID:"old") { result,_ in
+            if case .failure(let error) = result { XCTAssertTrue(error is CancellationError) }
+            else { XCTFail("Cancelled request published a result") }
+            done.fulfill()
+        }
+        translator.cancel()
+        await fulfillment(of:[done],timeout:2)
+        gate.signal(); owner.sync {}
+        XCTAssertEqual(store.lookup("Move now.",category:"dialogue",eventID:"new"),"تحرك الآن.")
+    }
     @MainActor func testVerifiedAliasReopensPackAndPublishesItsActualTranslation() async throws {
         let root = try folder(), store = TranslationPackStore(root:root.appendingPathComponent("packs"))
         try await importFile(pack(),to:store)

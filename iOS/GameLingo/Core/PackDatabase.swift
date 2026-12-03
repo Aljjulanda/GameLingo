@@ -69,8 +69,12 @@ struct PackMatch {
 private final class PackSQLiteProgress {
     var deadline = ProcessInfo.processInfo.systemUptime+30
     var check: (() throws -> Void)?
+    func checkpoint() throws {
+        try check?()
+        if ProcessInfo.processInfo.systemUptime >= deadline { throw LookupWorkFailure.timedOut }
+    }
     func interrupted() -> Int32 {
-        do { try check?(); return ProcessInfo.processInfo.systemUptime > deadline ? 1 : 0 }
+        do { try checkpoint(); return 0 }
         catch { return 1 }
     }
 }
@@ -199,6 +203,7 @@ final class PackDatabase {
         if schemaVersion == 2 { try validateQuality(manifest:manifest,check:check) }
     }
     private func query(_ statement: OpaquePointer, key: String, category: String, kind: PackMatch.Kind, profile: Int = 0) throws -> PackMatch {
+        try progress.checkpoint()
         sqlite3_reset(statement); sqlite3_clear_bindings(statement)
         defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
         try bind(key,statement,1); try bind(category,statement,2)
@@ -206,16 +211,22 @@ final class PackDatabase {
         if profile != 0 { guard sqlite3_bind_int(statement,4,Int32(profile)) == SQLITE_OK else { throw PackFailure.damaged } }
         var values = Set<String>(), count = 0, blocked = false, code = sqlite3_step(statement)
         while code == SQLITE_ROW {
+            try progress.checkpoint()
             count += 1; values.insert(try string(statement,0)); blocked = blocked || sqlite3_column_int(statement,1) != 1
             code = sqlite3_step(statement)
         }
+        try progress.checkpoint()
         guard code == SQLITE_DONE else { throw PackFailure.damaged }
         if count == 0 { return PackMatch(text:nil,kind:.missing) }
         if count > 32 || values.count != 1 { return PackMatch(text:nil,kind:.ambiguous) }
         if blocked { return PackMatch(text:nil,kind:.unsupported) }
         return PackMatch(text:values.first,kind:kind)
     }
-    func lookup(_ source: String, category: String, quality: PackQualityOptions = PackQualityOptions(), diagnosticToken: String? = nil, diagnosticJob: String? = nil) throws -> PackMatch {
+    func lookup(_ source: String, category: String, quality: PackQualityOptions = PackQualityOptions(), diagnosticToken: String? = nil, diagnosticJob: String? = nil, check: @escaping () throws -> Void = {}) throws -> PackMatch {
+        progress.deadline = ProcessInfo.processInfo.systemUptime+0.05
+        progress.check = check
+        defer { progress.check = nil }
+        try progress.checkpoint()
         func observedQuery(_ statement: OpaquePointer, key: String, category: String, kind: PackMatch.Kind, profile: Int) throws -> PackMatch {
             let began = ProcessInfo.processInfo.systemUptime
             let result = try query(statement,key:key,category:category,kind:kind,profile:profile)
@@ -226,7 +237,6 @@ final class PackDatabase {
         guard source.count <= 4096, !source.contains("\0"), PackManifest.categories.contains(category) else { return PackMatch(text:nil,kind:.unsupported) }
         let key = quality.key+"/"+category+"/"+source
         if let result = cache.get(key) { SessionReportRecorder.shared.event("pack.lookup_cache",token:diagnosticToken,fields:["id":diagnosticJob ?? "none","outcome":result.kind.rawValue,"entries":String(cache.values.count)]); return result }
-        progress.deadline = ProcessInfo.processInfo.systemUptime+0.05
         let profile = schemaVersion == 2 ? quality.profile : 0
         let exactStatement = profile == 0 ? exact! : qualityStatements[0]
         let normalizedStatement = profile == 0 ? normalized! : qualityStatements[1]
@@ -240,6 +250,7 @@ final class PackDatabase {
             result = try indexedCandidates(source,category:category,profile:profile)
             SessionReportRecorder.shared.event("pack.strategy",token:diagnosticToken,fields:["id":diagnosticJob ?? "none","strategy":"indexed_ocr_fuzzy","outcome":result.kind.rawValue])
         }
+        try progress.checkpoint()
         cache.put(result,for:key); return result
     }
     private func indexedCandidates(_ source: String, category: String, profile: Int) throws -> PackMatch {
@@ -256,13 +267,15 @@ final class PackDatabase {
         if profile != 0 { sqlite3_bind_int(s,4,Int32(profile)) }
         var values: [PackFuzzyMatching.Candidate] = [], count = 0, code = sqlite3_step(s)
         while code == SQLITE_ROW {
+            try progress.checkpoint()
             count += 1
             if sqlite3_column_int(s,2) == 1 { values.append(.init(source:try string(s,0),target:try string(s,1))) }
             code = sqlite3_step(s)
         }
+        try progress.checkpoint()
         guard code == SQLITE_DONE else { throw PackFailure.damaged }
         if count >= 33 { return PackMatch(text:nil,kind:.ambiguous) }
-        return PackFuzzyMatching.choose(source:source,candidates:values)
+        return try PackFuzzyMatching.chooseChecked(source:source,candidates:values,check:progress.checkpoint)
     }
     /// Shared bounded stream for the writer and derived-content validation.
     func forEachRawRow(check: @escaping () throws -> Void = {}, _ body: (Int64,PackRawRow,String?) throws -> Void) throws {

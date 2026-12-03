@@ -30,7 +30,8 @@ final class VisionDialogueOCR {
     private(set) var menuEvidenceLines: [OCRLine] = []
     var quality = QualitySettings()
     var strictRegion = false
-    private let imageContext: CIContext
+    private var imageContext: CIContext
+    private var background = false
     private let softwareImageContext: Bool
     init(softwareImageContext: Bool = false) {
         self.softwareImageContext = softwareImageContext
@@ -146,10 +147,16 @@ final class VisionDialogueOCR {
         return [original]
     }
     func setBackground(_ background: Bool) {
+        guard self.background != background else { return }
+        self.background = background
 #if targetEnvironment(simulator)
         request.usesCPUOnly = true
 #else
         request.usesCPUOnly = background
+        // CPU Vision alone is insufficient when a manual ROI/menu mask still
+        // asks Core Image to create a GPU image after the screen locks.
+        imageContext.clearCaches()
+        imageContext = CIContext(options:[.cacheIntermediates:false,.useSoftwareRenderer:softwareImageContext || background])
 #endif
     }
     func document(_ buffer: CVPixelBuffer) throws -> [String] {

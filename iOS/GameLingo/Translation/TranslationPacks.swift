@@ -20,22 +20,53 @@ struct GamePackState {
 final class TranslationPackStore {
     let root: URL
     var onChange: ((GamePackState) -> Void)?
-    private let queue = DispatchQueue(label:"dev.gamelingo.pack.lookup",qos:.userInitiated)
+    private let queue: DispatchQueue
+    private let lookupWorker: BoundedLookupWorker
+    // Metadata reads never drain SQLite/name/self-test work on the owner queue.
+    private let routingLock = NSLock()
+    private var routingKey = "", routingSpatialVersion = ""
+    private var routingRevision: UInt64 = 0
+    private var routingActivation = 0
+    private var routingQuality = PackQualityOptions()
+    private var routingGame: String?, routingPack: String?
     private let importer = DispatchQueue(label:"dev.gamelingo.pack.import",qos:.utility)
     private var state = GamePackState()
     private var database: PackDatabase?
     private var activation = 0
     private var quality = PackQualityOptions()
-    func configureQuality(_ value: PackQualityOptions) { queue.async { self.quality = value } }
+    var lookupInFlight: Bool { lookupWorker.inFlight }
+#if DEBUG
+    // Owner-queue-only fault injection for native recovery fixtures.
+    var beforeLookupForTesting: (() throws -> Void)?
+#endif
+    func configureQuality(_ value: PackQualityOptions) {
+        routingLock.lock()
+        routingQuality = value
+        // Publish the requested key before enqueueing, preserving call order
+        // without making OCR or the UI wait for a database operation.
+        queue.async { self.quality = value }
+        routingLock.unlock()
+    }
     var outputKey: String {
-        queue.sync { "\(activation)/\(state.registry.selectedGame ?? "")/\(state.loaded ? 1 : 0)/\(quality.key)" }
+        routingLock.lock(); defer { routingLock.unlock() }; return routingKey+"/"+routingQuality.key+"/r\(routingRevision)"
     }
     /// Durable cache namespace: activation counters are deliberately excluded.
     var spatialVersion: String {
-        queue.sync {
-            let pack = state.registry.packs.first { $0.manifest.gameId == state.registry.selectedGame && $0.enabled }
-            return "spatial-v1/"+(pack?.manifest.databaseSha256 ?? "local")+"/"+quality.key
-        }
+        routingLock.lock(); defer { routingLock.unlock() }; return routingSpatialVersion+"/"+routingQuality.key
+    }
+    private func refreshRouting() {
+        let pack = state.registry.packs.first { $0.manifest.gameId == state.registry.selectedGame && $0.enabled }
+        routingLock.lock(); defer { routingLock.unlock() }
+        routingKey = "\(activation)/\(state.registry.selectedGame ?? "")/\(state.loaded ? 1 : 0)"
+        routingGame = state.registry.selectedGame; routingPack = state.loaded ? pack?.id : nil
+        routingActivation = activation
+        routingSpatialVersion = "spatial-v1/"+(pack?.manifest.databaseSha256 ?? "local")
+    }
+    private func invalidateRouting() {
+        routingLock.lock(); routingRevision &+= 1; routingLock.unlock()
+    }
+    private func activationIsCurrent(_ epoch: Int) -> Bool {
+        routingLock.lock(); defer { routingLock.unlock() }; return routingActivation == epoch
     }
     func qualityNames(_ completion: @escaping (String?,String?,[GameName]) -> Void) {
         queue.async { [self] in
@@ -68,8 +99,11 @@ final class TranslationPackStore {
             DispatchQueue.main.async { completion(game,pack,result) }
         }
     }
-    init(root: URL? = nil) {
+    init(root: URL? = nil, ownerQueue: DispatchQueue? = nil) {
+        let owner = ownerQueue ?? DispatchQueue(label:"dev.gamelingo.pack.lookup",qos:.userInitiated)
+        queue = owner; lookupWorker = BoundedLookupWorker(queue:owner)
         self.root = root ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("GameTranslationLibrary",isDirectory:true)
+        refreshRouting()
         queue.async { [self] in
             do {
                 try FileManager.default.createDirectory(at:self.root,withIntermediateDirectories:true)
@@ -89,7 +123,7 @@ final class TranslationPackStore {
             } catch { state.error = "تعذر تحميل المكتبة؛ يستمر استخدام Argos"; notify() }
         }
     }
-    private func notify() { let value = state; DispatchQueue.main.async { self.onChange?(value) } }
+    private func notify() { refreshRouting(); let value = state; DispatchQueue.main.async { self.onChange?(value) } }
     private func save(_ registry: GamePackRegistry) throws {
         let url = root.appendingPathComponent("library.json")
         let data = try JSONEncoder().encode(registry); guard data.count <= 262144 else { throw PackFailure.size }
@@ -109,7 +143,7 @@ final class TranslationPackStore {
         importer.async { [self] in
             let result = Result { () throws -> PackDatabase in
                 let url = root.appendingPathComponent(item.id).appendingPathComponent("translations.sqlite")
-                guard try Self.hash(url) == item.manifest.databaseSha256 else { throw PackFailure.damaged }
+                guard try Self.hash(url,check:{ if !self.activationIsCurrent(epoch) { throw CancellationError() } }) == item.manifest.databaseSha256 else { throw PackFailure.damaged }
                 return try PackDatabase(url:url)
             }
             queue.async { [self] in
@@ -123,6 +157,7 @@ final class TranslationPackStore {
         }
     }
     func changeSelection(game: String?) {
+        invalidateRouting() // Reject old work immediately, even during a slow read.
         queue.async { [self] in
             do {
                 let game = game.map { state.registry.aliasMap[$0] ?? $0 }
@@ -151,6 +186,7 @@ final class TranslationPackStore {
         }
     }
     func enable(_ id: String, _ enabled: Bool) {
+        invalidateRouting()
         queue.async { [self] in
             do {
                 guard let at = state.registry.packs.firstIndex(where:{ $0.id == id }) else { return }
@@ -160,6 +196,7 @@ final class TranslationPackStore {
         }
     }
     func remove(_ id: String) {
+        invalidateRouting()
         queue.async { [self] in
             do {
                 guard let item = state.registry.packs.first(where:{ $0.id == id }) else { return }
@@ -200,46 +237,69 @@ final class TranslationPackStore {
         }
     }
     func publication(_ id: String, origin: TranslationOrigin, fallback: TranslationFallback? = nil) -> PublishedTranslation {
-        queue.sync { PublishedTranslation(eventID:id,game:state.registry.selectedGame,
-            pack:state.loaded ? state.registry.packs.first{$0.manifest.gameId == state.registry.selectedGame && $0.enabled}?.id : nil,
-            origin:origin,fallback:fallback) }
+        routingLock.lock(); defer { routingLock.unlock() }
+        return PublishedTranslation(eventID:id,game:routingGame,pack:routingPack,origin:origin,fallback:fallback)
     }
     func lookup(_ source: String, category: String, eventID: String?) -> String? {
         lookupDetailed(source,category:category,eventID:eventID).text
     }
-    func lookupDetailed(_ source: String, category: String, eventID: String?) -> PackLookupOutcome {
+    func lookupDetailed(_ source: String, category: String, eventID: String?, isCancelled: @escaping () -> Bool = { false }) -> PackLookupOutcome {
         let diagnostic = SessionReportRecorder.shared.token
-        return queue.sync { [self] in
-            if category == "dialogue", let eventID, eventIDs.get(eventID) == nil { eventIDs.put(true,for:eventID); metrics.dialogueEvents += 1 }
-            var outcome = PackLookupOutcome(game:state.registry.selectedGame,
-                pack:state.loaded ? state.registry.packs.first{$0.manifest.gameId == state.registry.selectedGame && $0.enabled}?.id : nil)
-            guard let database else { outcome.fallback = .noDatabase; return outcome }
-            let start = ProcessInfo.processInfo.systemUptime; metrics.lookups += 1
-            defer { let ms = (ProcessInfo.processInfo.systemUptime-start)*1000; metrics.lookupTotal += ms; metrics.samples.record(ms) }
-            do {
-                let result = try database.lookup(source,category:category,quality:quality,diagnosticToken:diagnostic,diagnosticJob:eventID)
-                if let text = result.text {
-                    outcome.ocrReference = result.referenceSource
-                    metrics.matches += 1
-                    if result.kind == .exact { metrics.exact += 1 }
-                    else if result.kind == .punctuationless { metrics.punctuationless += 1 }
-                    else if result.kind == .ocrTolerant { metrics.ocrTolerant += 1 }
-                    else if result.kind == .fuzzy { metrics.approximate += 1 }
-                    else { metrics.normalized += 1 }
-                    outcome.text = text; outcome.origin = result.kind == .exact ? .packExact : result.kind == .punctuationless ? .packPunctuationless : .packNormalized
-                    if result.kind == .ocrTolerant { outcome.origin = .packOCR }
-                    if result.kind == .fuzzy { outcome.origin = .packFuzzy }
-                } else {
-                    metrics.misses += 1
-                    metrics.fallbacks += 1; if result.kind == .ambiguous { metrics.ambiguous += 1 }
-                    outcome.fallback = TranslationFallback(rawValue:result.kind.rawValue) ?? .unsupported
-                }
-            } catch {
-                metrics.fallbacks += 1; self.database = nil; state.loaded = false
-                state.error = "تعذر قراءة الحزمة؛ يستمر استخدام Argos"; outcome.fallback = .unsupported; notify()
+        let selection = publication(eventID ?? "",origin:.argosInference)
+        let key = outputKey, start = ProcessInfo.processInfo.systemUptime
+        let probe = PipelineProbe.begin(.library); defer { PipelineProbe.end(probe) }
+        var observed = "cancelled"
+        defer { SessionReportRecorder.shared.event("pack.lookup_finished",token:diagnostic,fields:["id":eventID ?? "none","outcome":observed,"duration_ms":String((ProcessInfo.processInfo.systemUptime-start)*1000)],every:["lookupTimeout","libraryError","cancelled"].contains(observed) ? 1 : 8) }
+        do {
+            let outcome = try lookupWorker.perform(isCancelled:isCancelled) { [self] check in
+                try check()
+                guard key == outputKey else { throw CancellationError() }
+                return try lookupOnOwner(source,category:category,eventID:eventID,diagnostic:diagnostic,check:check)
             }
+            observed = outcome.text == nil ? (outcome.fallback?.rawValue ?? "miss") : "hit"
             return outcome
+        } catch {
+            let fallback: TranslationFallback = error is LookupWorkFailure ? (error as? LookupWorkFailure == .busy ? .lookupBusy : .lookupTimeout) : .libraryError
+            observed = error is CancellationError ? "cancelled" : fallback.rawValue
+            return PackLookupOutcome(fallback:fallback,game:selection.game,pack:selection.pack)
         }
+    }
+    private func lookupOnOwner(_ source: String, category: String, eventID: String?, diagnostic: String?, check: @escaping () throws -> Void) throws -> PackLookupOutcome {
+        if category == "dialogue", let eventID, eventIDs.get(eventID) == nil { eventIDs.put(true,for:eventID); metrics.dialogueEvents += 1 }
+        var outcome = PackLookupOutcome(game:state.registry.selectedGame,
+            pack:state.loaded ? state.registry.packs.first{$0.manifest.gameId == state.registry.selectedGame && $0.enabled}?.id : nil)
+        guard let database else { outcome.fallback = .noDatabase; return outcome }
+        let start = ProcessInfo.processInfo.systemUptime; metrics.lookups += 1
+        defer { let ms = (ProcessInfo.processInfo.systemUptime-start)*1000; metrics.lookupTotal += ms; metrics.samples.record(ms) }
+        do {
+#if DEBUG
+            try beforeLookupForTesting?()
+#endif
+            let result = try database.lookup(source,category:category,quality:quality,diagnosticToken:diagnostic,diagnosticJob:eventID,check:check)
+            if let text = result.text {
+                outcome.ocrReference = result.referenceSource
+                metrics.matches += 1
+                if result.kind == .exact { metrics.exact += 1 }
+                else if result.kind == .punctuationless { metrics.punctuationless += 1 }
+                else if result.kind == .ocrTolerant { metrics.ocrTolerant += 1 }
+                else if result.kind == .fuzzy { metrics.approximate += 1 }
+                else { metrics.normalized += 1 }
+                outcome.text = text; outcome.origin = result.kind == .exact ? .packExact : result.kind == .punctuationless ? .packPunctuationless : .packNormalized
+                if result.kind == .ocrTolerant { outcome.origin = .packOCR }
+                if result.kind == .fuzzy { outcome.origin = .packFuzzy }
+            } else {
+                metrics.misses += 1
+                metrics.fallbacks += 1; if result.kind == .ambiguous { metrics.ambiguous += 1 }
+                outcome.fallback = TranslationFallback(rawValue:result.kind.rawValue) ?? .unsupported
+            }
+        } catch {
+            // Timeouts/cancellation/transient protected-file errors do not
+            // unload a healthy pack or require a foreground reactivation.
+            try check()
+            if error is LookupWorkFailure || error is CancellationError { throw error }
+            metrics.fallbacks += 1; outcome.fallback = .libraryError
+        }
+        return outcome
     }
     func selfTest(_ completion: @escaping (PackSelfTest) -> Void) {
         queue.async { [self] in

@@ -106,17 +106,19 @@ final class OfflineTranslator {
         lock.lock(); let generation = cancellationGeneration; lock.unlock()
         queue.async { [self] in
             let start = ProcessInfo.processInfo.systemUptime
+            let packContext = packs?.outputKey ?? ""
             let result: Result<TranslationDecision,Error>
             do {
                 guard isCurrent(generation) else { throw CancellationError() }
                 let normalized = DialogueText.normalized(text)
-                let packKey = packs?.outputKey ?? ""
+                let packKey = packContext
                 if lastPackKey != packKey { cache = BoundedLRU(capacity:256); lastPackKey = packKey }
                 let key = Self.modelID+"/"+category+"/commands-v2/en/ar/"+quality.outputKey+"/"+names.outputKey+"/"+corrections.outputKey+"/"+packKey+"/"+normalized
                 let selectedGame = packs?.publication("",origin:.rule).game
                 let corrected = category == "dialogue" && (packs == nil || corrections.matches(game:selectedGame)) ? corrections.lookup(text) : nil
                 let selected = corrected != nil ? packs?.publication(eventID ?? "",origin:.userCorrection) : nil
-                let lookup = corrected != nil ? PackLookupOutcome(game:selected?.game,pack:selected?.pack) : packs?.lookupDetailed(text,category:category,eventID:eventID) ?? PackLookupOutcome(fallback:.noDatabase)
+                let lookup = corrected != nil ? PackLookupOutcome(game:selected?.game,pack:selected?.pack) : packs?.lookupDetailed(text,category:category,eventID:eventID,isCancelled:{ !self.isCurrent(generation) }) ?? PackLookupOutcome(fallback:.noDatabase)
+                guard isCurrent(generation), packKey == (packs?.outputKey ?? "") else { throw CancellationError() }
                 SessionReportRecorder.shared.event("translation.lookup",token:diagnostic,fields:["id":eventID ?? "none","category":category,"game":lookup.game ?? "none","pack":lookup.pack ?? "none","result":lookup.text == nil ? "miss" : "hit","origin":lookup.origin.rawValue,"fallback":lookup.fallback?.rawValue ?? "none"])
                 let fallback = category == "dialogue" ? lookup.fallback : TranslationFallback.notDialogue
                 func decision(_ value: String, _ origin: TranslationOrigin) -> TranslationDecision {
@@ -173,7 +175,7 @@ final class OfflineTranslator {
                     chosen.engineInput = engineInput; chosen.rawOutput = rawOutput; result = .success(chosen)
                 }
             } catch { result = .failure(isCurrent(generation) ? error : CancellationError()) }
-            let final = isCurrent(generation) ? result : .failure(CancellationError())
+            let final = isCurrent(generation) && packContext == (packs?.outputKey ?? "") ? result : .failure(CancellationError())
             let serviceMilliseconds = (ProcessInfo.processInfo.systemUptime-start)*1000
             var fields = ["id":eventID ?? "none","category":category,"queue_ms":String((start-enqueued)*1000),"service_ms":String(serviceMilliseconds)]
             switch final {

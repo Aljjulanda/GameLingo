@@ -7,6 +7,26 @@ import CSQLite
 @testable import LingoCore
 
 final class PackDatabaseTests: XCTestCase {
+    func testCancellationAndDeadlineApplyToCacheHitsAndDatabaseRemainsReusable() throws {
+        let (file,_) = try fixture([("Move now.","تحرك الآن.","dialogue")])
+        let database = try PackDatabase(url:file)
+        XCTAssertEqual(try database.lookup("Move now.",category:"dialogue").text,"تحرك الآن.")
+        for error in [CancellationError() as Error, LookupWorkFailure.timedOut as Error] {
+            XCTAssertThrowsError(try database.lookup("Move now.",category:"dialogue",check:{ throw error }))
+            XCTAssertThrowsError(try database.lookup("Missing dialogue sentence.",category:"dialogue",check:{ throw error }))
+        }
+        XCTAssertEqual(try database.lookup("Move now.",category:"dialogue").text,"تحرك الآن.")
+    }
+
+    func testCandidateMatchingChecksCancellationBetweenCandidates() throws {
+        let source = "We will collect all coins."
+        let candidates = Array(repeating:PackFuzzyMatching.Candidate(source:source,target:"سنجمع القطع."),count:32)
+        var checks = 0
+        XCTAssertThrowsError(try PackFuzzyMatching.chooseChecked(source:source,candidates:candidates) {
+            checks += 1; if checks == 3 { throw CancellationError() }
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(checks,3)
+    }
     private func fixture(_ rows: [(String,String,String)], extraSQL: String? = nil) throws -> (URL,PackManifest) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
