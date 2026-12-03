@@ -182,7 +182,9 @@ final class LocalizationPickerUITests: XCTestCase {
             if try visiblePickerText().contains(where:{ $0.0.contains("gamelingo") && $0.1.midY > 0.82 }) {
                 print("PICKER_CAPTION_TAP \(ext) \(points.caption)")
                 diagnosticScreen("before-caption-"+name)
-                tapPickerFile(ext,fallback:points.caption)
+                // Bypass the accessible-cell helper here: it would repeat the
+                // same cell-center tap and never use the observed filename.
+                screenCoordinate(points.caption).tap()
             }
             try waitFinished(filename:ext.isEmpty ? name : name+"."+ext)
             print("PICKER_SELECTION_VERIFIED "+(ext.isEmpty ? "extensionless" : ext))
