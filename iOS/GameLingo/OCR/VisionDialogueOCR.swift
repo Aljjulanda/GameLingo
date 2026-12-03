@@ -113,6 +113,7 @@ final class VisionDialogueOCR {
     private(set) var lastLines: [OCRLine] = []
     private(set) var lastSegments: [OCRLine] = []
     private(set) var confidence: Double = 0
+    private(set) var sourceAbsent = false
     private(set) var separateSpeakerLabel = false
     private(set) var content = DialogueContent(text:"",speaker:nil)
     private(set) var punctuationTrace = ""
@@ -185,6 +186,7 @@ final class VisionDialogueOCR {
         }
         if strictRegion { try perform(VNImageRequestHandler(cgImage:cropped(buffer,roi:roi),orientation:.up,options:[:]),requests:[request]) }
         else { try perform(VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up,options:[:]),requests:[request]) }
+        sourceAbsent = (request.results ?? []).isEmpty
         var lines: [OCRLine] = [], raw: [OCRLine] = []
         var diagnosticLowConfidence = 0
         for observation in request.results ?? [] {

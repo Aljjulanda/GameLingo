@@ -14,6 +14,9 @@ struct LocalSubtitleState {
     private struct Lease { var generation: Int; var until: Double; var closed: Bool }
     private var leases: [String:Lease] = [:]
     private var leaseOrder: [String] = []
+    private var frozen = Set<String>()
+    private var session: String?
+    private var sequence: UInt64 = 0
     private mutating func present(_ id: String, generation: Int, until: Double) {
         if let old = leases[id], old.closed || old.generation > generation { return }
         if leases[id] == nil { leaseOrder.append(id) }
@@ -22,9 +25,16 @@ struct LocalSubtitleState {
         if let i = entries.firstIndex(where:{$0.id == id}) { entries[i].until = until }
     }
     var document: String?
-    mutating func clear() { entries.removeAll(); document = nil; leases = [:]; leaseOrder = [] }
+    mutating func clear() { entries.removeAll(); document = nil; leases = [:]; leaseOrder = []; frozen = [] }
     mutating func expire(now: Double) { entries.removeAll { $0.until <= now } }
     mutating func apply(_ message: [String:Any], settings: TVSettings, now: Double) {
+        // The phone normally receives ordered local events. Replay/transport
+        // inputs carrying a session must first pass the same sequence fence.
+        if let incoming = message["session"] as? String, let seq = (message["seq"] as? NSNumber)?.uint64Value {
+            if session == nil { session = incoming }
+            guard incoming == session, seq > sequence else { return }
+            sequence = seq
+        }
         expire(now:now)
         switch message["type"] as? String {
         case "subtitle_source_present":
@@ -53,9 +63,18 @@ struct LocalSubtitleState {
                 else { leases[id]?.generation = generation }
             }
             let clean = SubtitlePresentation.clean(text)
-            if let index = entries.firstIndex(where:{$0.id == id}) { entries[index].text = clean; return }
+            if let index = entries.firstIndex(where:{$0.id == id}) {
+                if !frozen.contains(id) { entries[index].text = clean }
+                return
+            }
             guard !seen.contains(id) else { return }
             seen.append(id); seen = Array(seen.suffix(128))
+            frozen.formIntersection(Set(seen))
+            if message["stable_cue"] as? Bool == true { frozen.insert(id) }
+            if let replaced = message["replaces_id"] as? String, replaced != id {
+                entries.removeAll { $0.id == replaced }
+                if var lease = leases[replaced] { lease.closed = true; leases[replaced] = lease }
+            }
             let duration = settings.bool("adaptive") ? max(settings.number("min_seconds"),min(settings.number("max_seconds"),Double(clean.count)/max(1,settings.number("reading_speed")))) : settings.number("fixed_seconds")
             entries.append(LocalSubtitle(id:id,text:clean,until:now+min(duration,settings.number("hard_seconds")),minimumUntil:now+settings.number("min_seconds")))
             if let lease = leases[id], let i = entries.indices.last { entries[i].until = lease.until }

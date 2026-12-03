@@ -15,12 +15,12 @@ final class AdvancedDialogueTests: XCTestCase {
             XCTAssertFalse(DialogueText.same(a,b))
         }
     }
-    func testPublicationFreezesCosmeticCorrectionsButAllowsMeaningfulRepair() {
+    func testPublicationFreezesPublishedCueAndAllowsNewIdentity() {
         var policy = PublicationStability(); let first = job("a","Something happened")
         XCTAssertTrue(policy.shouldPublish(first)); policy.didPublish(first)
         XCTAssertFalse(policy.shouldPublish(job("a","Something happene",correction:true)))
-        XCTAssertTrue(policy.shouldPublish(job("a","Something did not happen",correction:true,important:true)))
-        XCTAssertTrue(policy.shouldPublish(job("a","Something happened at the gate",correction:true)))
+        XCTAssertFalse(policy.shouldPublish(job("a","Something did not happen",correction:true,important:true)))
+        XCTAssertFalse(policy.shouldPublish(job("a","Something happened at the gate",correction:true)))
         XCTAssertTrue(policy.shouldPublish(job("new","Something happened")))
     }
     func testSpeakerLabelsRequireDictionaryAndAreRemovedBeforeTranslation() {

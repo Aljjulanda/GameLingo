@@ -56,3 +56,25 @@ struct SessionDiagnostics {
         if lines.count > 80 { lines.removeFirst(lines.count-80) }
     }
 }
+
+/// Evidence of fresh work after an interruption, independent of connection/OCR
+/// liveness. One pending cue; no source or translated text is retained.
+struct RecoveryTranslationEvidence {
+    private(set) var interruptedAt: Double?
+    private var previousID: String?
+    private(set) var freshID: String?
+    private(set) var restored = false
+    mutating func interrupted(now: Double, previousID: String?) {
+        interruptedAt = now; self.previousID = previousID; freshID = nil; restored = false
+    }
+    mutating func restore() { if interruptedAt != nil { restored = true } }
+    mutating func publication(id: String, observedAt: Double) -> Bool {
+        guard restored, let interruptedAt, observedAt > interruptedAt, id != previousID, freshID == nil else { return false }
+        freshID = id; return true
+    }
+    mutating func acknowledged(_ id: String) -> Bool {
+        guard id == freshID else { return false }
+        self = Self(); return true
+    }
+    mutating func stop() { self = Self() }
+}

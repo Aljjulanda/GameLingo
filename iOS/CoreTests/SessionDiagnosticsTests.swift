@@ -28,6 +28,7 @@ final class SessionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(stopped.stoppedUptime,21)
     }
     func testRedactionUnknownMetadataAndRoundTrip() throws {
+        XCTAssertFalse(SessionReportRecorder.safeText("A normal spoken sentence.").contains("spoken"),"Routine diagnostics omit dialogue by default")
         for value in ["Bearer sensitive", "mail@example.com", "PIN:123456", "password test", "https://fixture.invalid", "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"] {
             XCTAssertEqual(SessionReportRecorder.safeText(value),"[redacted]")
         }

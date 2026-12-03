@@ -9,6 +9,40 @@ import CoreVideo
 @testable import GameLingo
 
 final class PackIntegrationTests: XCTestCase {
+    func testFreshPackDialogueAfterInterruptionCancellation() async throws {
+        let root = try folder(), source = root.appendingPathComponent("recovery.json")
+        try Data(#"[{"en":"Before interruption.","ar":"قبل الانقطاع."},{"en":"Fresh dialogue after interruption.","ar":"حوار جديد بعد الانقطاع."}]"#.utf8).write(to:source)
+        let store = TranslationPackStore(root:root.appendingPathComponent("packs"))
+        let (result,report) = await inspect(source,store:store); try result.get()
+        store.changeSelection(game:try XCTUnwrap(report.gameId)); try await waitLoaded(store)
+        let translator = OfflineTranslator(folder:root.appendingPathComponent("no-model"),packs:store)
+        let before: TranslationDecision = try await withCheckedThrowingContinuation { c in
+            translator.translateDetailed("Before interruption.",eventID:"before") { result,_ in c.resume(with:result) }
+        }
+        XCTAssertEqual(before.text,"قبل الانقطاع.")
+        translator.cancel() // Same worker cancellation used by interruption.
+        let fresh: TranslationDecision = try await withCheckedThrowingContinuation { c in
+            translator.translateDetailed("Fresh dialogue after interruption.",eventID:"fresh") { result,_ in c.resume(with:result) }
+        }
+        XCTAssertEqual(fresh.text,"حوار جديد بعد الانقطاع."); XCTAssertEqual(fresh.origin,.packExact)
+        // Synthetic worker regression only. Physical lock/file-access and
+        // resumed capture-to-TV proof remain separate device checks.
+    }
+    func testFreshOrdinaryDialogueAfterInterruptionCancellation() async throws {
+        let model = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"en_ar",withExtension:nil))
+        let translator = OfflineTranslator(folder:model)
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void,Error>) in translator.load { c.resume(with:$0) } }
+        let before: TranslationDecision = try await withCheckedThrowingContinuation { c in
+            translator.translateDetailed("We should leave this place.",eventID:"ordinary-before") { result,_ in c.resume(with:result) }
+        }
+        XCTAssertTrue(DialogueOutputGuard.valid(before.text))
+        translator.cancel()
+        let fresh: TranslationDecision = try await withCheckedThrowingContinuation { c in
+            translator.translateDetailed("Please wait outside the house.",eventID:"ordinary-fresh") { result,_ in c.resume(with:result) }
+        }
+        XCTAssertEqual(fresh.origin,.argosInference)
+        XCTAssertTrue(DialogueOutputGuard.valid(fresh.text)) // Structure, not semantic correctness.
+    }
     func testSourceSwitchRejectsAnInFlightLibraryResult() async throws {
         let owner = DispatchQueue(label:"pack.switch.integration")
         let store = TranslationPackStore(root:try folder(),ownerQueue:owner)

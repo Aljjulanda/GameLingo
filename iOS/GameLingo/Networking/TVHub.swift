@@ -42,6 +42,7 @@ final class TVHub {
     private var showSpeakers = true
     private var speakerColor = "#A6C7D8"
     private var pendingDisplay: [String:Int64] = [:]
+    private var pendingDisplayClocks: [String:(observed:Double,offered:Double)] = [:]
     private var pendingSpatial: [UInt64:String] = [:]
     private var bonjourEnabled = true
     private var lastPong = 0.0
@@ -314,7 +315,7 @@ final class TVHub {
     }
     private func disconnect(_ connection: NWConnection, reason: String? = nil) {
         guard client === connection else { return }
-        client = nil; authenticated = false; outbound.removeAll(); sending = false; pendingDisplay.removeAll(); pendingSpatial.removeAll()
+        client = nil; authenticated = false; outbound.removeAll(); sending = false; pendingDisplay.removeAll(); pendingDisplayClocks.removeAll(); pendingSpatial.removeAll()
         diagnosticSupported = false; diagnosticPending = nil; diagnosticBegan = false
         SessionReportRecorder.shared.update(token:diagnosticID,tv:["coverage":"unavailable","reason":"disconnected; previously received events retain their timestamps"])
         heartbeat?.cancel(); heartbeat = nil; connection.cancel()
@@ -359,6 +360,10 @@ final class TVHub {
                     case "subtitle_ack":
                         if let id = message["id"] as? String, let frame = self.pendingDisplay.removeValue(forKey:id) {
                             SessionReportRecorder.shared.event("tv.subtitle_ack",token:self.diagnosticID,fields:["id":id])
+                            if let clock = self.pendingDisplayClocks.removeValue(forKey:id) {
+                                let now = ProcessInfo.processInfo.systemUptime
+                                SessionReportRecorder.shared.event("tv.first_display_roundtrip",token:self.diagnosticID,fields:["id":id,"observed_to_ack_ms":String((now-clock.observed)*1000),"offer_to_ack_ms":String((now-clock.offered)*1000),"definition":"phone_monotonic_roundtrip_not_synchronized_tv_latency"])
+                            }
                             let elapsed = Self.now()-frame
                             let trace = message["render_signature"] as? String
                             DispatchQueue.main.async {
@@ -500,13 +505,16 @@ final class TVHub {
                 pendingSpatial[sequence] = id
             }
             if ["subtitle_show","subtitle_update"].contains(message["type"] as? String ?? ""), let id = message["id"] as? String {
-                if pendingDisplay.count >= 128 { pendingDisplay.removeAll() }
+                if pendingDisplay.count >= 128 { pendingDisplay.removeAll(); pendingDisplayClocks.removeAll() }
                 if pendingDisplay[id] == nil { pendingDisplay[id] = message["frame_ms"] as? Int64 ?? Self.now() }
+                if pendingDisplayClocks[id] == nil, let observed = message["observed_uptime"] as? Double { pendingDisplayClocks[id] = (observed,ProcessInfo.processInfo.systemUptime) }
             }
             if ["subtitle_show","subtitle_update","menu_snapshot","document_show"].contains(message["type"] as? String ?? "") {
                 SessionReportRecorder.shared.event("tv.enqueued",token:diagnosticID,fields:["type":message["type"] as? String ?? "unknown","id":message["id"] as? String ?? message["menu_id"] as? String ?? "none","wire_seq":String(describing:wire["seq"] ?? "unknown"),"queue":String(outbound.count)],every:8)
             }
-            outbound.append(data); sendNext()
+            outbound.append(data)
+            SessionReportRecorder.shared.event("tv.packet_enqueued",token:diagnosticID,fields:["bytes":String(data.count),"type":message["type"] as? String ?? "unknown"],every:64)
+            sendNext()
         } catch { disconnect(client) }
     }
     private func sendNext() {

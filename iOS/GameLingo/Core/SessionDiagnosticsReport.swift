@@ -111,12 +111,14 @@ final class SessionReportRecorder {
         256+event.stage.utf8.count+event.fields.reduce(0) { $0+6*($1.key.utf8.count+$1.value.utf8.count)+32 }
     }
     /// Only explicit allowlisted hook fields enter the report. Content has a second privacy gate.
-    static func safeText(_ input: String) -> String {
+    static func safeText(_ input: String, includeText: Bool = false) -> String {
         let text = String(input.prefix(240))
         let lower = text.lowercased()
         let blocked = ["token", "password", "authorization", "bearer ", "secret", "private key", "account", "pin=", "pin:", "@", "http://", "https://", "wss://"]
         if TextPrivacy.excluded(text) || blocked.contains(where:lower.contains) || text.range(of:"[0-9]{6,}|[A-Za-z0-9_+/=-]{24,}",options:.regularExpression) != nil { return "[redacted]" }
-        return text
+        // Routine session telemetry is content-free. Explicit quality captures
+        // retain their existing separate consent and protected-file path.
+        return includeText ? text : "[text omitted; characters=\(text.count)]"
     }
     private static func safeFields(_ fields: [String:String], limit: Int = 12, maxCharacters: Int = 512) -> [String:String] {
         var result: [String:String] = [:]

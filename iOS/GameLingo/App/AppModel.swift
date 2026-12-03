@@ -55,6 +55,7 @@ final class AppModel: ObservableObject {
     @Published var tvMenus = false
     @Published var tvSpatial = false
     @Published var tvSourceLifetime = false
+    @Published private(set) var tvStableCues = false
     @Published private(set) var tvCapabilityStatus = "TV disconnected; capabilities not negotiated."
     @Published private(set) var spatialAcknowledgements = 0
     @Published var tvRegionEditing = false
@@ -187,7 +188,7 @@ final class AppModel: ObservableObject {
     let hub = TVHub()
     let remote = RemotePlayService()
     private let outputFence = DeliveryFence()
-    private lazy var pipeline = FramePipeline(translator:translator,publish:{ [weak self,fence = self.outputFence,packs = self.packLibrary.store] message in
+    private lazy var pipeline = FramePipeline(translator:translator,deliveryFence:outputFence,publish:{ [weak self,fence = self.outputFence,packs = self.packLibrary.store] message in
         let epoch = fence.snapshot()
         let sourceKey = packs.outputKey
         DispatchQueue.main.async { if fence.accepts(epoch) && sourceKey == packs.outputKey { self?.route(message) } }
@@ -210,7 +211,25 @@ final class AppModel: ObservableObject {
         if type == "menu_snapshot", let id = message["menu_id"] as? String, id.hasPrefix("current-") {
             guard streamConnected, let ticket = currentMenuTicket, id == "current-"+ticket.uuidString else { return }
         }
-        if gameOptions.destination.tvEnabled && (type != "menu_snapshot" || (message["spatial"] as? Bool == true ? tvSpatial : tvMenus)) { hub.publish(message) }
+        if ["subtitle_show","subtitle_update"].contains(type), let id = message["id"] as? String {
+            lastPublishedCue = id
+            if let observed = message["observed_uptime"] as? Double, recoveryEvidence.publication(id:id,observedAt:observed) {
+                SessionReportRecorder.shared.event("recovery.fresh_publication",token:diagnosticToken,fields:["id":id,"origin":"resolved_before_publication"])
+            }
+        }
+        if gameOptions.destination.tvEnabled {
+            if type != "menu_snapshot" || (message["spatial"] as? Bool == true ? tvSpatial : tvMenus) {
+                hub.publish(message)
+                // Legacy receivers lack atomic replaces_id. Deliver the ready
+                // new card first, then retire its predecessor on the same WSS.
+                if !tvStableCues, message["stable_cue"] as? Bool == true,
+                   let old = message["replaces_id"] as? String, let generation = message["source_generation"] as? Int {
+                    hub.publish(TVProtocol.envelope("subtitle_source_gone",fields:["id":old,"source_generation":generation]))
+                    SessionReportRecorder.shared.event("tv.legacy_replacement",token:diagnosticToken)
+                }
+            }
+            else { SessionReportRecorder.shared.event("menu.transport_rejected",token:diagnosticToken,fields:["reason":tvConnected ? "unsupported_capability" : "not_connected"] ,every:16) }
+        }
         if gameOptions.destination.phoneEnabled {
             localSubtitles.apply(message,settings:settings.display,now:ProcessInfo.processInfo.systemUptime)
             if type == "menu_clear", message["menu_id"] == nil || message["menu_id"] as? String == localMenuID {
@@ -312,6 +331,8 @@ final class AppModel: ObservableObject {
     private var policy = SessionPolicy()
     private let audio = BackgroundAudio()
     private var recoveryTask: Task<Void,Never>?
+    private var recoveryEvidence = RecoveryTranslationEvidence()
+    private var lastPublishedCue: String?
     private var executionTask: UIBackgroundTaskIdentifier = .invalid
     private var executionDeadline: Task<Void,Never>?
     private var pipelineActive = false
@@ -459,7 +480,7 @@ final class AppModel: ObservableObject {
             "PS5 native connected: \(streamConnected); encoded age: \(remoteMetrics.encodedFrameAge.map(NumericInput.format) ?? "none"); decoded age: \(remoteMetrics.decodedFrameAge.map(NumericInput.format) ?? "none")",
             "Last processed frame age: \(age(metrics.lastFrameAt)); last OCR age: \(age(metrics.lastOCRAt)); last translation publication age: \(age(metrics.lastTranslationAt))",
             "TV connected: \(tvConnected); destination: \(gameOptions.destination.rawValue)",
-            "TV capabilities menu/spatial/source-lifetime: \(tvMenus)/\(tvSpatial)/\(tvSourceLifetime)",
+            "TV capabilities menu/spatial/source-lifetime/stable-cue: \(tvMenus)/\(tvSpatial)/\(tvSourceLifetime)/\(tvStableCues)",
             "TV background render ACKs: \(backgroundDeliveries)", "Recovery backoff index: \(recoveryAttempts)",
             "PS5 reconnect attempts: \(remoteMetrics.attempts)", "Confirmed PS5 reconnects: \(remoteMetrics.successes)", "Failed PS5 reconnects: \(remoteMetrics.failures)",
             "Frame starvation events: \(remoteMetrics.starvations)", "Decoder IDR requests: \(remoteMetrics.decoderRequests)",
@@ -469,8 +490,8 @@ final class AppModel: ObservableObject {
             "Confirmed labels hidden: \(metrics.speakerHidden)", metrics.nameConfidence,
             "Battery end-start percentage points (negative=drain): \(batteryUsed.map(NumericInput.format) ?? "unavailable")",
             measurement.summary, tvCapabilityStatus, PipelineProbe.summary,
-            "Phone wall-clock frame-to-TV draw ACK round trip p95 ms (includes return transit; wall clock may jump): \(displayLatency.p95); samples: \(displayLatency.values.count)",
-            "Spatial receiver-accepted snapshots (not proof of pixels drawn): \(spatialAcknowledgements)",
+            "Phone wall-clock frame-to-TV draw ACK round trip p95 ms (includes return transit; wall clock may jump): \(displayLatency.p95Description); samples: \(displayLatency.values.count)",
+            "Spatial receiver-accepted snapshots (not proof of pixels drawn): \(tvConnected && tvSpatial ? String(spatialAcknowledgements) : "unavailable")",
             "Learned OCR correction attempts/publications: \(metrics.ocrMemoryAttempts)/\(metrics.ocrMemoryPublications)",
             "Control App Group container available: \(SessionControlStore.sharedStorageAvailable)",
             "Smart Reading: \(NumericInput.format(metrics.documentMilliseconds)) ms, sampled extra whole-process RSS \(NumericInput.format(metrics.documentExtraMegabytes)) MiB",
@@ -613,8 +634,11 @@ final class AppModel: ObservableObject {
             let wasInterrupted = self.policy.interrupted
             self.audioStatus = text; self.policy.audioActive = active; self.policy.interrupted = interrupted
             SessionReportRecorder.shared.event("audio.state",token:self.diagnosticToken,fields:["active":String(active),"interrupted":String(interrupted),"wanted":String(self.policy.wanted),"foreground":String(self.policy.foreground)])
-            if interrupted && !wasInterrupted && self.policy.wanted { self.audioInterruptions += 1; self.recordSession("audio.interruption",text) }
-            if active && wasInterrupted { self.recordSession("audio.restored",text) }
+            if interrupted && !wasInterrupted && self.policy.wanted {
+                self.audioInterruptions += 1; self.recordSession("audio.interruption",text)
+                self.recoveryEvidence.interrupted(now:ProcessInfo.processInfo.systemUptime,previousID:self.lastPublishedCue)
+            }
+            if active && wasInterrupted { self.recordSession("audio.restored",text); self.recoveryEvidence.restore() }
             if active { self.endExecutionGrace() }
             else if self.policy.wanted && !self.policy.foreground { self.beginExecutionGrace() }
         }
@@ -652,7 +676,7 @@ final class AppModel: ObservableObject {
         hub.onListenerFailure = { [weak self] in self?.hubStarting = false; self?.scheduleRecovery() }
         let processor = self.pipeline
         hub.onDisconnected = { [weak self] in
-            DispatchQueue.main.async { self?.tvConnected = false; self?.tvCapabilityStatus = "TV disconnected; capabilities not negotiated."; self?.tvDocuments = false; self?.tvSpeakers = false; self?.tvMenus = false; self?.tvSpatial = false; self?.tvSourceLifetime = false; self?.regionTicket = nil; self?.regionGame = nil }
+            DispatchQueue.main.async { self?.tvConnected = false; self?.tvCapabilityStatus = "TV disconnected; capabilities not negotiated."; self?.tvDocuments = false; self?.tvSpeakers = false; self?.tvMenus = false; self?.tvSpatial = false; self?.tvSourceLifetime = false; self?.tvStableCues = false; self?.regionTicket = nil; self?.regionGame = nil }
         }
         hub.onConnected = { [weak self] in self?.tvConnected = true }
         hub.onCapabilityStatus = { [weak self] in self?.tvCapabilityStatus = $0 }
@@ -661,11 +685,12 @@ final class AppModel: ObservableObject {
         hub.onCapabilities = { [weak self] in
             self?.tvDocuments = $0.contains("document_v1"); self?.tvSpeakers = $0.contains("speaker_v1")
             self?.tvSpatial = $0.contains("spatial_v1"); self?.tvMenus = $0.contains("menu_v1"); self?.tvRegionEditing = $0.contains("roi_edit_v1"); self?.tvPersistentPreview = $0.contains("persistent_preview_v1")
-            self?.tvSourceLifetime = $0.contains("source_lifetime_v1")
+            self?.tvSourceLifetime = $0.contains("source_lifetime_v1"); self?.tvStableCues = $0.contains("stable_cue_v1")
         }
         hub.onRenderSignature = { [weak self] trace in if self?.quality[.punctuationTrace] == true { self?.tvRenderSignature = trace } }
         hub.onDisplayAck = { [weak self] id in
             guard let self, self.policy.wanted, !self.displayedIDs.contains(id) else { return }
+            if self.recoveryEvidence.acknowledged(id) { SessionReportRecorder.shared.event("recovery.fresh_tv_ack",token:self.diagnosticToken,fields:["id":id]) }
             if self.displayedIDs.count >= 128 { self.displayedIDs.removeAll() }
             self.displayedIDs.insert(id)
             if !self.policy.foreground { self.backgroundDeliveries &+= 1 }
@@ -835,7 +860,7 @@ final class AppModel: ObservableObject {
         correctionsLibrary.clearRecent()
         recordSession("session.stop",reason+"; automatic recovery disabled")
         closeCurrentMenu(); closeReading()
-        policy.stop(); recoveryTask?.cancel(); recoveryTask = nil; endExecutionGrace(); audio.stop()
+        policy.stop(); recoveryEvidence.stop(); lastPublishedCue = nil; recoveryTask?.cancel(); recoveryTask = nil; endExecutionGrace(); audio.stop()
         SessionIntentStore.save(false); UIDevice.current.isBatteryMonitoringEnabled = false
         pipelineActive = false; sessionStatus = reason
         running = false; streamConnected = false; pairing = false; loginRequired = false; remote.stop(); pipeline.stop()

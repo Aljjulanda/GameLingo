@@ -202,7 +202,9 @@ class Receiver(private val context: Context, private val render: (JSONObject?) -
                             render(null); diagnostic("auth.ok", capabilityError ?: "Connected · menu/spatial capabilities negotiated")
                         }
                         "subtitle_show", "subtitle_update", "subtitle_hide", "subtitle_clear", "subtitle_source_gone", "subtitle_source_present", "context_show", "context_present", "context_clear" -> {
-                            if (session.isEmpty() || m.optString("session") != session || m.getLong("seq") <= sequence) return@onMain
+                            if (session.isEmpty() || m.optString("session") != session || m.getLong("seq") <= sequence) {
+                                SessionDiagnostics.event("receiver.stale_session_or_sequence",m.optString("id")); return@onMain
+                            }
                             sequence = m.getLong("seq")
                             if (m.getString("type") in listOf("subtitle_clear","subtitle_hide")) { applyDiagnostic(m); return@onMain }
                             if(m.getString("type")=="subtitle_source_gone") { applyDiagnostic(m); return@onMain }

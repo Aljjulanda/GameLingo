@@ -166,7 +166,7 @@ final class AppleIntegrationTests: XCTestCase {
             pipeline.configureQuality(q)
             var advanced = AdvancedSettings(); advanced.terminology = "We should leave now.=علينا المغادرة الآن."
             pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-            DispatchQueue.global().asyncAfter(deadline:.now()+0.5) { pipeline.offer(pixels) }
+            for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(pixels) } }
             wait(for:[published],timeout:45); stopAndDrain(pipeline)
             }
         }
@@ -199,7 +199,7 @@ final class AppleIntegrationTests: XCTestCase {
                 pipeline.configureQuality(q); pipeline.configureCorrections(store.snapshot)
                 var advanced = AdvancedSettings(); advanced.terminology = "We should leave now.=علينا المغادرة الآن."
                 pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-                DispatchQueue.global().asyncAfter(deadline:.now()+0.5) { pipeline.offer(pixels) }
+                for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(pixels) } }
                 wait(for:[shown],timeout:45); stopAndDrain(pipeline)
             }
         }
@@ -214,7 +214,7 @@ final class AppleIntegrationTests: XCTestCase {
             text.draw(at:CGPoint(x:(1280-width)/2,y:530),withAttributes:[.font:font,.foregroundColor:UIColor.white])
         }
         let translator = OfflineTranslator(folder:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-        let shown = expectation(description:"Production publishes a stable first OCR read without research holding")
+        let shown = expectation(description:"Production confirms the source independently of the research flag")
         let pipeline = FramePipeline(translator:translator) { message in
             guard message["type"] as? String == "subtitle_show" else { return }
             XCTAssertEqual(message["translated"] as? String,"انتظر هنا")
@@ -228,7 +228,7 @@ final class AppleIntegrationTests: XCTestCase {
         pipeline.configureNames(nil,snapshot:GameNamesSnapshot(game:"synthetic-typewriter"))
         var advanced = AdvancedSettings(); advanced.terminology = "Please wait here=انتظر هنا"
         pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-        DispatchQueue.global().asyncAfter(deadline:.now()+0.5) { pipeline.offer(pixels) }
+        for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(pixels) } }
         wait(for:[shown],timeout:45)
 #endif
     }
@@ -266,7 +266,7 @@ final class AppleIntegrationTests: XCTestCase {
             pipeline.configureNames(nil,snapshot:GameNamesSnapshot(game:"synthetic-typewriter"))
             var advanced = AdvancedSettings(); advanced.terminology = "Please wait here=انتظر هنا"
             pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-            DispatchQueue.global().asyncAfter(deadline:.now()+0.5) { pipeline.offer(pixels) }
+            for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(pixels) } }
             wait(for:[firstRead],timeout:45)
             if waiting {
                 if let tooEarly { wait(for:[tooEarly],timeout:0.4) }
@@ -306,7 +306,7 @@ final class AppleIntegrationTests: XCTestCase {
         pipeline.configureQuality(quality); pipeline.configureNames(nil,snapshot:GameNamesSnapshot(game:"synthetic-typewriter"))
         var advanced = AdvancedSettings(); advanced.terminology = "Please wait here=انتظر هنا\nRun!=اركض!"
         pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-        DispatchQueue.global().asyncAfter(deadline:.now()+0.5) { pipeline.offer(first) }
+        for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(first) } }
         wait(for:[firstRead],timeout:45)
         // Let the existing rule worker complete; there is no model in this test.
         let ready = expectation(description:"Rule worker had a chance to finish")
@@ -342,11 +342,11 @@ final class AppleIntegrationTests: XCTestCase {
         pipeline.configureQuality(quality); pipeline.configureNames(nil,snapshot:GameNamesSnapshot(game:"synthetic-typewriter"))
         var advanced = AdvancedSettings(); advanced.terminology = "Please wait here=انتظر هنا\nGo!=انطلق!"
         pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-        DispatchQueue.global().asyncAfter(deadline:.now()+0.5) { pipeline.offer(first) }
+        for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(first) } }
         wait(for:[firstRead],timeout:45)
         pipeline.onMetrics = nil
         pipeline.stop(); pipeline.start(roi:.dialogue,mode:.balanced)
-        DispatchQueue.global().asyncAfter(deadline:.now()+0.5) { pipeline.offer(second) }
+        for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(second) } }
         wait(for:[restarted],timeout:15); wait(for:[old],timeout:0.4); stopAndDrain(pipeline)
     }
     func testTypewriterHeldResultUsesNewExplicitCorrectionBeforePublication() throws {
@@ -381,7 +381,7 @@ final class AppleIntegrationTests: XCTestCase {
         pipeline.configureCorrections(store.snapshot)
         var advanced = AdvancedSettings(); advanced.terminology = "Please wait here=انتظر هنا"
         pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-        DispatchQueue.global().asyncAfter(deadline:.now()+0.5) { pipeline.offer(pixels) }
+        for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(pixels) } }
         wait(for:[firstRead],timeout:45)
         let ready = expectation(description:"Initial rule worker had a chance to finish")
         DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { ready.fulfill() }

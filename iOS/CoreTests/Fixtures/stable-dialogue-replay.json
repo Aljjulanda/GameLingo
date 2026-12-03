@@ -1,0 +1,15 @@
+{
+  "kind": "synthetic; not device measurements",
+  "serviceSeconds": 0.08,
+  "samples": [
+    {"time":0.0,"text":"We should","target":"ينبغي لنا","confidence":0.96},
+    {"time":0.35,"text":"We should leave","target":"ينبغي أن نغادر","confidence":0.96},
+    {"time":0.7,"text":"We should leave now","target":"ينبغي أن نغادر الآن","confidence":0.96},
+    {"time":1.1,"text":"We should leave now.","target":"ينبغي أن نغادر الآن.","confidence":0.96},
+    {"time":1.45,"text":"We should leave now!","target":"علينا الرحيل الآن!","confidence":0.96},
+    {"time":1.8,"text":"","target":"","confidence":0.0},
+    {"time":2.15,"text":"We should leave now.","target":"ينبغي أن نغادر الآن.","confidence":0.96},
+    {"time":2.5,"text":"Do not open the door.","target":"لا تفتح الباب.","confidence":0.96},
+    {"time":2.85,"text":"Do not open the door.","target":"لا تفتح الباب.","confidence":0.96}
+  ]
+}

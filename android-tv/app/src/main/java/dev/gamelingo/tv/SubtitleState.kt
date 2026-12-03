@@ -7,6 +7,7 @@ data class SubtitleEntry(val id: String, var text: String, val shownAt: Long, va
 class SubtitleState {
     private data class SourceLease(var generation:Long,var until:Long,var closed:Boolean=false)
     private val sourceLeases=java.util.LinkedHashMap<String,SourceLease>()
+    private val frozen=java.util.LinkedHashSet<String>()
     fun sourcePresent(id:String,generation:Long,now:Long,lease:Long=1800) {
         val old=sourceLeases[id]
         if(old!=null && (old.closed || generation<old.generation))return
@@ -114,11 +115,13 @@ class SubtitleState {
             else fixed.coerceIn(minimum, maximum.coerceAtLeast(minimum))
     }
     fun show(id: String, text: String, now: Long, duration: Long, capacity: Int,source:String="",box:SourceBox?=null,
-        speaker:String="",freshEvent:Boolean=false,meaningfulCorrection:Boolean=false,boundary:String?=null,sourceGap:Long=0) {
+        speaker:String="",freshEvent:Boolean=false,meaningfulCorrection:Boolean=false,boundary:String?=null,sourceGap:Long=0,
+        stableCue:Boolean=false,replacesId:String?=null) {
         expire(now)
         if(!acceptsSource(id,now))return
         val old = entries.firstOrNull { it.id == (aliases[id] ?: id) }
         if (old != null) {
+            if(id in frozen)return
             // Cosmetic OCR/Arabic paraphrases do not rewrite a visible card.
             // Old senders without source metadata retain their explicit updates.
             if(meaningfulCorrection || old.source.isEmpty() || source.isEmpty() || semanticMarkers(old.source)!=semanticMarkers(source) || extension(old.source,source) || !sameSource(old,source,box)) old.text = text
@@ -129,6 +132,13 @@ class SubtitleState {
         // Event IDs, not translated text, identify dialogue. Distinct source
         // events may legitimately repeat or translate to identical Arabic.
         if (id in seen) return
+        if(stableCue) {
+            frozen.add(id);while(frozen.size>128)frozen.remove(frozen.first())
+        }
+        if(replacesId!=null && replacesId!=id) {
+            entries.removeAll {it.id==replacesId}
+            sourceLeases[replacesId]?.closed=true
+        }
         val provedNew=boundary=="speaker_change" || boundary=="spatial_change" || (boundary=="source_gap" && sourceGap>=750)
         val compatible:(SubtitleEntry)->Boolean={it.speaker.isEmpty() || speaker.isEmpty() || it.speaker.equals(speaker,true)}
         // Legacy fresh-event messages retain their behavior. New senders supply
@@ -178,6 +188,6 @@ class SubtitleState {
     }
     fun alpha(entry: SubtitleEntry, now: Long, fade: Long): Float =
         if (fade <= 0) 1f else ((entry.until-now).toFloat()/fade).coerceIn(0f,1f)
-    fun clear() { entries.clear(); seen.clear();aliases.clear();visuallySuperseded.clear();semanticKeys.clear();sourceLeases.clear() }
+    fun clear() { entries.clear(); seen.clear();aliases.clear();visuallySuperseded.clear();semanticKeys.clear();sourceLeases.clear();frozen.clear() }
 }
 

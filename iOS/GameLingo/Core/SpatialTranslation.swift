@@ -15,6 +15,11 @@ enum TextPrivacy {
     }
 }
 enum SpatialRecognition {
+    static func recalledElement(_ screen: SpatialScreen?, row: OCRLine) -> SpatialElement? {
+        screen?.elements.first {
+            $0.normalized == key(row.text) && abs($0.box.x-row.box.x)<0.035 && abs($0.box.y-row.box.y)<0.035 && SpatialTarget.valid(source:row.text,target:$0.translated)
+        }
+    }
     static func key(_ s: String) -> String { PackLookupKey.normalized(s) }
     static func category(_ lines: [OCRLine]) -> ScreenCategory {
         let keys = lines.map { key($0.text) }, words = Set(keys)
@@ -109,8 +114,9 @@ struct SpatialMetrics {
     var scans = 0, recognized = 0, discoveries = 0, cacheHits = 0, misses = 0, dynamicUpdates = 0, rejected = 0, published = 0
     var observedRows = 0, selectedRows = 0
     var category = "gameplay"
+    var status = "not_evaluated"
     var recall = LatencySamples()
-    var summary: String { "Spatial scans/discoveries/recognized: \(scans)/\(discoveries)/\(recognized); unchanged skipped/writes: \(unchangedFrames)/\(screenWrites); category/observed/selected: \(category)/\(observedRows)/\(selectedRows); hits/misses/dynamic/rejected/offered-items (includes leases): \(cacheHits)/\(misses)/\(dynamicUpdates)/\(rejected)/\(published); recall p95 ms: \(recall.p95)" }
+    var summary: String { "Spatial status: \(status); scans/discoveries/recognized: \(scans)/\(discoveries)/\(recognized); unchanged skipped/writes: \(unchangedFrames)/\(screenWrites); category/observed/selected: \(category)/\(observedRows)/\(selectedRows); hits/misses/dynamic/rejected/offered-items (includes leases): \(cacheHits)/\(misses)/\(dynamicUpdates)/\(rejected)/\(published); recall p95 ms: \(recall.p95Description); rendered: unavailable here; see TV menu.draw_callback evidence" }
 }
 enum SpatialTarget {
     static func valid(source: String, target: String) -> Bool {

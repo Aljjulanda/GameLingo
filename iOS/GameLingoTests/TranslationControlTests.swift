@@ -46,6 +46,7 @@ final class TranslationControlTests: XCTestCase {
         defer { model.stop(); SessionIntentStore.save(originalIntent) }
         model.running = true // Authored session state; no PS5 connection.
         SessionControlStore.save(.stopped) // Simulate stale/missing widget data.
+        XCTAssertNil(SessionControlStore.snapshot(sharedAvailable:false).enabledValue(),"Unavailable storage is not an actual stopped state")
         _ = try await ToggleTranslationIntent().perform()
         XCTAssertFalse(model.running)
         XCTAssertEqual(model.sessionStatus,"أُوقفت من مركز التحكم")

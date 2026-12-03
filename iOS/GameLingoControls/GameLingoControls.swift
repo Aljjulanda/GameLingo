@@ -35,8 +35,11 @@ struct DiagnosticControl: ControlWidget {
 struct TranslationControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind:SessionControlStore.kind,provider:SessionValueProvider()) { snapshot in
-            ControlWidgetToggle("GameLingo",isOn:snapshot.isEnabled(),action:SetTranslationIntent()) { _ in
-                Label(snapshot.enabledValue() == nil ? "Open GameLingo to refresh" : snapshot.phase.rawValue.capitalized,systemImage:"gamecontroller.fill")
+            // The app resolves the action against its actual coordinator. An
+            // unavailable/expired shared snapshot cannot turn an OFF tap into ON.
+            // ControlWidgetTemplateBuilder on iOS 18 has no conditional branch.
+            ControlWidgetButton(action:ToggleTranslationIntent()) {
+                Label(snapshot.enabledValue() == nil ? "حالة الجلسة غير متاحة" : snapshot.phase.rawValue.capitalized,systemImage:"gamecontroller.fill")
             }
         }
         .displayName("GameLingo")

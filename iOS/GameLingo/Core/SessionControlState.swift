@@ -25,13 +25,19 @@ enum SessionControlStore {
         #endif
     }
     private static var defaults: UserDefaults { UserDefaults(suiteName:group) ?? .standard }
-    static func snapshot() -> SessionControlSnapshot {
+    static func snapshot(sharedAvailable: Bool = sharedStorageAvailable) -> SessionControlSnapshot {
+        guard sharedAvailable else { return SessionControlSnapshot(phase:.stopped,updated:Date(timeIntervalSince1970:0)) }
         let d = defaults; d.synchronize()
         return d.data(forKey:"session.actual.v1").flatMap{try? JSONDecoder().decode(SessionControlSnapshot.self,from:$0)} ?? SessionControlSnapshot(phase:.stopped,updated:Date(timeIntervalSince1970:0))
     }
     static func save(_ phase: SessionControlSnapshot.Phase) {
-        let d = defaults
-        d.set(try? JSONEncoder().encode(SessionControlSnapshot(phase:phase,updated:Date())),forKey:"session.actual.v1"); d.synchronize()
+        let data = try? JSONEncoder().encode(SessionControlSnapshot(phase:phase,updated:Date()))
+        // Keep local diagnosis available, but never pass a local fallback off as
+        // cross-process confirmation when the group container is unavailable.
+        UserDefaults.standard.set(data,forKey:"session.actual.v1")
+        if sharedStorageAvailable, let shared = UserDefaults(suiteName:group) {
+            shared.set(data,forKey:"session.actual.v1"); shared.synchronize()
+        }
     }
 }
 

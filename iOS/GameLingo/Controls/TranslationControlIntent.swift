@@ -19,6 +19,7 @@ struct ToggleTranslationIntent: AppIntent {
             ControlCommandReceipt.record("app.accepted.toggle",detail:AppModel.shared.sessionStatus)
         } catch {
             ControlCommandReceipt.record("app.failed.toggle",detail:error.localizedDescription)
+            ControlCenter.shared.reloadControls(ofKind:SessionControlStore.kind)
             throw error
         }
         #else

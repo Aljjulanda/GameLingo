@@ -143,6 +143,12 @@ final class TranslationPackStore {
         importer.async { [self] in
             let result = Result { () throws -> PackDatabase in
                 let url = root.appendingPathComponent(item.id).appendingPathComponent("translations.sqlite")
+                // Repair protection only for this selected pack's runtime
+                // assets, including installations predating background access.
+                let folder = url.deletingLastPathComponent()
+                for asset in [folder,url,folder.appendingPathComponent("manifest.json"),folder.appendingPathComponent("quality.sqlite")] where FileManager.default.fileExists(atPath:asset.path) {
+                    try FileManager.default.setAttributes([.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication],ofItemAtPath:asset.path)
+                }
                 guard try Self.hash(url,check:{ if !self.activationIsCurrent(epoch) { throw CancellationError() } }) == item.manifest.databaseSha256 else { throw PackFailure.damaged }
                 return try PackDatabase(url:url)
             }

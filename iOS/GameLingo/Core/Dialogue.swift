@@ -127,9 +127,10 @@ struct DialogueTracker {
     private var confirmedGap: Int64 = 0
     private(set) var duplicatesSuppressed = 0
     private(set) var correctionsMerged = 0
+    var needsAbsenceConfirmation: Bool { current != nil && emptySince != nil }
     static let dropoutGrace: TimeInterval = 0.75
     mutating func markInterrupted() { suppressContinuingCurrent = current != nil; empty = 0; emptySince = nil }
-    mutating func observe(text raw: String, box: SourceBox, now: TimeInterval, frameMilliseconds: Int64, speaker: String? = nil, confidence: Double = 1) -> Observation {
+    mutating func observe(text raw: String, box: SourceBox, now: TimeInterval, frameMilliseconds: Int64, speaker: String? = nil, confidence: Double = 1, strictIdentity: Bool = false) -> Observation {
         let text = String(DialogueText.normalized(raw).prefix(1800))
         guard !text.isEmpty else {
             if emptySince == nil { emptySince = now }
@@ -141,7 +142,7 @@ struct DialogueTracker {
         }
         empty = 0; emptySince = nil
         func speakerKey(_ name: String?) -> String? { name.map { DialogueText.exactWords($0).joined(separator:" ") } }
-        if let old = current, suppressContinuingCurrent, box.isAdjacent(to:old.box), speaker == nil || old.speaker == nil || speakerKey(speaker) == speakerKey(old.speaker) {
+        if let old = current, suppressContinuingCurrent, box.isAdjacent(to:old.box), strictIdentity ? speakerKey(speaker) == speakerKey(old.speaker) : (speaker == nil || old.speaker == nil || speakerKey(speaker) == speakerKey(old.speaker)) {
             let oldWords = DialogueText.exactWords(old.text), newWords = DialogueText.exactWords(text)
             let label = DialogueText.exactWords(speaker ?? "")
             let stripped = !label.isEmpty && oldWords.starts(with:label) && Array(oldWords.dropFirst(label.count)) == newWords
@@ -149,18 +150,25 @@ struct DialogueTracker {
                 lastSeen = now; duplicatesSuppressed += 1; return .unchanged
             }
         }
-        if let old = current, (speaker == nil || speakerKey(speaker) == speakerKey(old.speaker)), DialogueText.exactWords(text) == DialogueText.exactWords(old.text), box.isAdjacent(to: old.box) {
+        if let old = current, (strictIdentity ? speakerKey(speaker) == speakerKey(old.speaker) : (speaker == nil || speakerKey(speaker) == speakerKey(old.speaker))), (strictIdentity ? DialogueSourceStability.key(text) == DialogueSourceStability.key(old.text) : DialogueText.exactWords(text) == DialogueText.exactWords(old.text)), box.isAdjacent(to: old.box) {
             lastSeen = now
             duplicatesSuppressed += 1
             return .unchanged
         }
         let old = current
         suppressContinuingCurrent = false
-        let adjacent = old.map { box.isAdjacent(to:$0.box) && (speaker == nil || $0.speaker == nil || speakerKey(speaker) == speakerKey($0.speaker)) } ?? false
-        let equivalent = old.map { DialogueText.same($0.text,text) } ?? false
+        let adjacent = old.map { box.isAdjacent(to:$0.box) && (strictIdentity ? speakerKey(speaker) == speakerKey($0.speaker) : (speaker == nil || $0.speaker == nil || speakerKey(speaker) == speakerKey($0.speaker))) } ?? false
+        let equivalent = old.map { prior in
+            guard strictIdentity else { return DialogueText.same(prior.text,text) }
+            if DialogueSourceStability.key(prior.text) == DialogueSourceStability.key(text) { return true }
+            let before = DialogueText.exactWords(prior.text), after = DialogueText.exactWords(text)
+            // Continued typing of an unfinished cue is not another display.
+            // Never use fuzzy overlap here or swallow new negation/numbers.
+            return SourceGuidedPunctuation.terminalRun(prior.text).isEmpty && before.count >= 2 && after.count > before.count && after.starts(with:before) && DialogueText.semanticMarkers(prior.text) == DialogueText.semanticMarkers(text)
+        } ?? false
         // A high-overlap semantic correction during initial OCR acquisition can
         // repair the same event. Later changes remain fresh dialogue events.
-        let important = old.map { !equivalent && adjacent && now-firstSeen <= 0.8 && $0.confidence < 0.65 && confidence >= 0.8 && confidence-$0.confidence >= 0.2 && DialogueText.similarity($0.text.lowercased(),text.lowercased()) >= 0.72 } ?? false
+        let important = !strictIdentity && (old.map { !equivalent && adjacent && now-firstSeen <= 0.8 && $0.confidence < 0.65 && confidence >= 0.8 && confidence-$0.confidence >= 0.2 && DialogueText.similarity($0.text.lowercased(),text.lowercased()) >= 0.72 } ?? false)
         let correction = adjacent && (equivalent || important)
         if let old, correction && equivalent && confidence <= old.confidence && !DialogueText.prefix(old.text,text) && (speaker == nil || speakerKey(speaker) == speakerKey(old.speaker)) {
             // Keep the best bounded reference, instead of allowing a chain of
@@ -182,8 +190,9 @@ struct DialogueTracker {
         current = job; lastSeen = now
         return .dialogue(job, previousID: correction ? nil : old?.id)
     }
-    func accepts(_ result: DialogueJob) -> Bool {
+    func accepts(_ result: DialogueJob, strict: Bool = false) -> Bool {
         guard let current, current.id == result.id else { return false }
+        if strict { return DialogueSourceStability.key(current.text) == DialogueSourceStability.key(result.text) && current.speaker == result.speaker }
         return current.generation == result.generation || (DialogueText.semanticMarkers(result.text) == DialogueText.semanticMarkers(current.text) && (DialogueText.exactWords(result.text) == DialogueText.exactWords(current.text) || DialogueText.prefix(result.text,current.text)))
     }
     mutating func reset() { current = nil; empty = 0; emptySince = nil; suppressContinuingCurrent = false; confirmedGap = 0; duplicatesSuppressed = 0; correctionsMerged = 0; generation &+= 1 }

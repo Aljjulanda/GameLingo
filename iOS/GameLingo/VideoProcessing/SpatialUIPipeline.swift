@@ -51,6 +51,7 @@ final class SpatialUIPipeline {
         queue.async {
             self.diagnosticToken = diagnostic
             self.epoch = UUID(); self.metrics = SpatialMetrics()
+            self.metrics.status = self.active ? "awaiting_input" : "disabled_or_other_menu_owner"
             self.signature = FrameSignature(); self.dimensions = ""
             if self.store == nil {
                 let root = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("SpatialUI",isDirectory:true)
@@ -58,8 +59,12 @@ final class SpatialUIPipeline {
                     self.store = try SpatialMemoryStore(url:root.appendingPathComponent("screens.sqlite"))
                     try FileManager.default.setAttributes([.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication],ofItemAtPath:root.path)
                     var folder = root; var flags = URLResourceValues(); flags.isExcludedFromBackup = true; try folder.setResourceValues(flags)
-                } catch { self.metrics.rejected += 1 }
+                } catch {
+                    self.metrics.rejected += 1
+                    SessionReportRecorder.shared.event("spatial.storage_unavailable",token:diagnostic,fields:["error_code":String((error as NSError).code)])
+                }
             }
+            self.report()
         }
     }
     func stop(completion: (() -> Void)? = nil) {
@@ -75,7 +80,8 @@ final class SpatialUIPipeline {
     func setEnabled(_ value: Bool) {
         lock.lock(); let changed = enabled != value; enabled = value; lock.unlock()
         guard changed else { return }
-        invalidate()
+        SessionReportRecorder.shared.event(value ? "spatial.enabled" : "spatial.disabled",token:SessionReportRecorder.shared.token)
+        queue.async { self.metrics.status = value ? "awaiting_input" : "disabled_or_other_menu_owner"; self.clear(); self.report() }
     }
     private var active: Bool { lock.lock(); defer{lock.unlock()}; return accepting && enabled }
     private func accepts(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return accepting && enabled && session == id }
@@ -103,22 +109,33 @@ final class SpatialUIPipeline {
             }
             if signature.pixelsChanged { publishClear(); sourceConfirmed = false; epoch = UUID(); onRegions?([]) }
             let began = ProcessInfo.processInfo.systemUptime
-            let lines = (try? autoreleasepool { try ocr.fullFrameMenuLines(buffer) }) ?? []
+            let lines: [OCRLine]
+            do { lines = try autoreleasepool { try ocr.fullFrameMenuLines(buffer) } }
+            catch {
+                SessionReportRecorder.shared.event("spatial.ocr_failed",token:diagnostic,fields:["error_code":String((error as NSError).code)])
+                missing(); report(); return
+            }
             guard accepts(offeredSession) else { return }
             guard let verifiedArrival = verifyFrame(buffer,now) else {
                 SessionReportRecorder.shared.event("spatial.stale_frame",token:diagnostic)
                 clear(); report(); return
             }
             metrics.scans += 1; visual = hash
+            metrics.status = "evaluated"
             let safe = lines.filter{!TextPrivacy.excluded($0.text)}
             let category = SpatialRecognition.category(safe)
             SessionReportRecorder.shared.event("spatial.classified",token:diagnostic,fields:["game":game,"namespace":version,"fingerprint":hash,"dimensions":size,"observed":String(lines.count),"privacy_filtered":String(lines.count-safe.count),"category":category.rawValue,"frame_age_ms":String((ProcessInfo.processInfo.systemUptime-verifiedArrival)*1000),"sample_source":SessionReportRecorder.safeText(safe.first?.text ?? "none"),"sample_confidence":safe.first.map{String($0.confidence)} ?? "unknown"],every:8)
             metrics.category = category.rawValue; metrics.observedRows = safe.count; metrics.selectedRows = 0
-            guard category != .gameplay else { clear(); report(); return }
+            guard category != .gameplay else {
+                metrics.status = "no_eligible_input"
+                SessionReportRecorder.shared.event("spatial.no_eligible_input",token:diagnostic,every:16)
+                clear(); report(); return
+            }
             let observed = SpatialRecognition.rows(safe,dialogue:dialogue,category:category)
             metrics.selectedRows = observed.count
             SessionReportRecorder.shared.event("spatial.selected",token:diagnostic,fields:["selected":String(observed.count),"category":category.rawValue,"reason":observed.isEmpty ? "no_eligible_anchors" : "anchors_selected"],every:8)
             guard !observed.isEmpty else { missing(); return }
+            metrics.status = "recognized_eligible_input"
             sourceConfirmed = true; missingScans = 0; lastScan = verifiedArrival
             let fingerprint = SpatialRecognition.fingerprint(observed,category:category)
             let changed = screen?.category != category || !SpatialRecognition.sameObservation(rows,observed)
@@ -138,9 +155,14 @@ final class SpatialUIPipeline {
             // ambiguous screen match can only recall an exact source translation.
             var elements: [SpatialElement] = []
             for row in rows {
-                if let cached = try? store?.translation(game:game,version:version,source:row.text,context:screen?.id ?? fingerprint) {
+                if let cached = try? store?.translation(game:game,version:version,source:row.text,context:screen?.id ?? fingerprint), SpatialTarget.valid(source:row.text,target:cached.0) {
                     metrics.cacheHits += 1
                     elements.append(element(row,target:cached.0,origin:cached.1,category:category))
+                } else if let saved = SpatialRecognition.recalledElement(screen,row:row) {
+                    // Recognized prepared screens already carry their targets.
+                    // A missing auxiliary translation row must not erase them.
+                    metrics.cacheHits += 1
+                    elements.append(element(row,target:saved.translated,origin:saved.origin,category:category))
                 } else { metrics.misses += 1 }
             }
             screen?.elements = elements; screen?.fingerprint = fingerprint; screen?.observed = Date().timeIntervalSince1970; screen?.uses += 1
@@ -180,6 +202,7 @@ final class SpatialUIPipeline {
         let diagnostic = diagnosticToken
         SessionReportRecorder.shared.event("spatial.translation_submit",token:diagnostic,fields:["screen":screen.id,"source":SessionReportRecorder.safeText(row.text),"confidence":String(row.confidence),"box":"\(row.box.x),\(row.box.y),\(row.box.w),\(row.box.h)"])
         working = true
+        SessionReportRecorder.shared.event("spatial.requested",token:diagnostic)
         translator.translateDetailed(row.text,category:"menu",eventID:nil,diagnosticSession:diagnostic) { [weak self] result,_ in
             guard let self else { return }
             self.queue.async {

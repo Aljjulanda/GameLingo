@@ -25,6 +25,7 @@ struct LatencySamples {
         guard !values.isEmpty else { return 0 }
         return values.sorted()[max(0,Int(ceil(Double(values.count)*0.95))-1)]
     }
+    var p95Description: String { values.isEmpty ? "unavailable" : String(p95) }
 }
 
 enum SessionIntentStore {

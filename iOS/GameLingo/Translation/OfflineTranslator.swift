@@ -61,12 +61,22 @@ final class OfflineTranslator {
         self.folder = folder ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent(Self.modelID,isDirectory:true)
     }
     var installed: Bool { Self.required.allSatisfy { FileManager.default.fileExists(atPath:folder.appendingPathComponent($0).path) } }
+    private func protectBackgroundModel() throws {
+        // Only these model assets, after first unlock; captures/keychain and
+        // unrelated application data retain their existing protection classes.
+        guard !folder.path.hasPrefix(Bundle.main.bundleURL.path+"/") else { return }
+        let paths = [folder,folder.appendingPathComponent("model",isDirectory:true)] + Self.required.map { folder.appendingPathComponent($0) }
+        for url in paths {
+            try FileManager.default.setAttributes([.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication],ofItemAtPath:url.path)
+        }
+    }
     func load(completion: @escaping (Result<Void,Error>) -> Void) {
         lock.lock(); let generation = cancellationGeneration; lock.unlock()
         queue.async { [self] in
             do {
                 guard isCurrent(generation) else { throw CancellationError() }
                 guard installed else { throw LingoError.invalid("نزّل نموذج English → Arabic أولًا") }
+                try protectBackgroundModel()
                 lock.lock(); let alreadyLoaded = engine != nil; lock.unlock()
                 if alreadyLoaded { DispatchQueue.main.async { completion(.success(Void())) }; return }
                 var error: NSError?
@@ -117,7 +127,11 @@ final class OfflineTranslator {
                 let selectedGame = packs?.publication("",origin:.rule).game
                 let corrected = category == "dialogue" && (packs == nil || corrections.matches(game:selectedGame)) ? corrections.lookup(text) : nil
                 let selected = corrected != nil ? packs?.publication(eventID ?? "",origin:.userCorrection) : nil
-                let lookup = corrected != nil ? PackLookupOutcome(game:selected?.game,pack:selected?.pack) : packs?.lookupDetailed(text,category:category,eventID:eventID,isCancelled:{ !self.isCurrent(generation) }) ?? PackLookupOutcome(fallback:.noDatabase)
+                var lookup = corrected != nil ? PackLookupOutcome(game:selected?.game,pack:selected?.pack) : packs?.lookupDetailed(text,category:category,eventID:eventID,isCancelled:{ !self.isCurrent(generation) }) ?? PackLookupOutcome(fallback:.noDatabase)
+                if let target = lookup.text, !DialogueOutputGuard.valid(target) {
+                    SessionReportRecorder.shared.event("translation.pack_broken_output",token:diagnostic,fields:["id":eventID ?? "none"])
+                    lookup.text = nil; lookup.fallback = .unsupported
+                }
                 guard isCurrent(generation), packKey == (packs?.outputKey ?? "") else { throw CancellationError() }
                 SessionReportRecorder.shared.event("translation.lookup",token:diagnostic,fields:["id":eventID ?? "none","category":category,"game":lookup.game ?? "none","pack":lookup.pack ?? "none","result":lookup.text == nil ? "miss" : "hit","origin":lookup.origin.rawValue,"fallback":lookup.fallback?.rawValue ?? "none"])
                 let fallback = category == "dialogue" ? lookup.fallback : TranslationFallback.notDialogue
@@ -218,6 +232,7 @@ final class OfflineTranslator {
                 guard isCurrent(generation) else { throw CancellationError() }
                 if FileManager.default.fileExists(atPath:folder.path) { _ = try FileManager.default.replaceItemAt(folder,withItemAt:stage) }
                 else { try FileManager.default.moveItem(at:stage,to:folder) }
+                try protectBackgroundModel()
                 var stored = folder; var values = URLResourceValues(); values.isExcludedFromBackup = true; try stored.setResourceValues(values)
                 DispatchQueue.main.async { completion(.success(Void())) }
             } catch { DispatchQueue.main.async { completion(.failure(error)) } }

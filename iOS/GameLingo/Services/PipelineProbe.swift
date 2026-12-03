@@ -41,7 +41,7 @@ enum PipelineProbe {
         lock.lock(); defer { lock.unlock() }
         return Stage.allCases.map { stage in
             let value = samples[stage] ?? Sample()
-            return "\(stage.rawValue): count=\(value.count) inFlight=\(value.inFlight) lastStart=\(value.lastStart) lastProgress=\(value.lastProgress) p95ms=\(value.latency.p95) processRSS=\(value.rss)"
+            return "\(stage.rawValue): count=\(value.count) inFlight=\(value.inFlight) lastStart=\(value.lastStart) lastProgress=\(value.lastProgress) p95ms=\(value.latency.p95Description) processRSS=\(value.rss == 0 ? "unavailable" : String(value.rss))"
         }.joined(separator:"; ")
     }
 }

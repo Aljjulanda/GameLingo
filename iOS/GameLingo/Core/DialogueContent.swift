@@ -111,12 +111,50 @@ enum Terminology {
 }
 
 struct PublicationStability {
-    private struct Published { let text: String, speaker: String? }
-    private var sources = BoundedLRU<String,Published>(capacity:8)
+    private var sources = BoundedLRU<String,Bool>(capacity:8)
     mutating func shouldPublish(_ job: DialogueJob) -> Bool {
-        guard let old = sources.get(job.id) else { return true }
-        return job.meaningfulCorrection || (old.speaker == nil && job.speaker != nil) || (DialogueText.prefix(old.text,job.text) && DialogueText.words(old.text) != DialogueText.words(job.text))
+        return sources.get(job.id) == nil
     }
-    mutating func didPublish(_ job: DialogueJob) { sources.put(Published(text:job.text,speaker:job.speaker),for:job.id) }
+    mutating func didPublish(_ job: DialogueJob) { sources.put(true,for:job.id) }
     mutating func clear() { sources = BoundedLRU(capacity:8) }
+}
+
+/// One bounded candidate on the background OCR queue. Hashes and translation
+/// callbacks never count as observations. Confidence is evidence, not semantics.
+struct DialogueSourceStability {
+    private var candidate: TypewriterReading?
+    private var began = 0.0, lastAt = 0.0
+    private var repeats = 0
+    private(set) var needsConfirmation = false
+    private(set) var firstObservedAt = 0.0
+    static func key(_ text: String) -> String {
+        // Only harmless outer punctuation/case/spacing; preserve internal marks.
+        DialogueText.normalized(text).lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".!?؟…"))
+    }
+    mutating func reset() { self = Self() }
+    mutating func observe(_ reading: TypewriterReading, now: Double, cadence: Double) -> Bool {
+        guard !reading.text.isEmpty else { reset(); return true }
+        let interval = max(0.05,min(1.2,cadence))
+        let sameSpeaker = candidate.map { $0.speaker.map(Self.key) == reading.speaker.map(Self.key) } ?? false
+        let same = candidate.map { Self.key($0.text) == Self.key(reading.text) && sameSpeaker && $0.box.isAdjacent(to:reading.box) } ?? false
+        // Growth shares a bounded deadline, never a longest-string preference.
+        let continuing = needsConfirmation && (candidate.map { sameSpeaker && $0.box.isAdjacent(to:reading.box) } ?? false)
+        if candidate == nil || now-lastAt > 1.8 || (!same && !continuing) { began = now; repeats = 0 }
+        if same { repeats += 1 } else { repeats = 1 }
+        candidate = reading; lastAt = now; firstObservedAt = began
+        let deadline = max(0.6,min(1.2,interval*3))
+        let ready = reading.confidence >= 0.65 && ((repeats >= 2 && now-began >= min(0.25,interval)) || now-began >= deadline)
+        // A persistently weak read is rejected at the deadline instead of
+        // forcing an unbounded sequence of expensive confirmation requests.
+        needsConfirmation = !ready && now-began < deadline
+        return ready
+    }
+}
+
+enum DialogueOutputGuard {
+    /// Reject broken structure only; passing this check says nothing about meaning.
+    static func valid(_ text: String) -> Bool {
+        let clean = SubtitlePresentation.clean(text).trimmingCharacters(in:.whitespacesAndNewlines)
+        return !clean.isEmpty && clean.count <= 2400 && !clean.contains("\u{FFFD}") && clean.unicodeScalars.contains(where:CharacterSet.letters.contains)
+    }
 }
