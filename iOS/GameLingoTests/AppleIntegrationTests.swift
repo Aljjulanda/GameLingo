@@ -28,6 +28,14 @@ final class AppleIntegrationTests: XCTestCase {
         pipeline.stop(completion:{ stopped.fulfill() })
         wait(for:[stopped],timeout:45)
     }
+    private func startLiveFrames(_ pixels: CVPixelBuffer, pipeline: FramePipeline) -> DispatchSourceTimer {
+        // These publication fixtures exercise an active source, not capture loss.
+        // Keep fresh frames arriving while real Vision confirms repeated reads.
+        let feeder = DispatchSource.makeTimerSource(queue:DispatchQueue.global(qos:.userInitiated))
+        feeder.schedule(deadline:.now()+0.5,repeating:.milliseconds(150))
+        feeder.setEventHandler { pipeline.offer(pixels) }; feeder.resume()
+        return feeder
+    }
     private func visionFixture(_ draw: (UIGraphicsImageRendererContext) -> Void) throws -> CVPixelBuffer {
         let image = UIGraphicsImageRenderer(size:CGSize(width:1280,height:720)).image { context in
             UIColor.black.setFill();context.fill(CGRect(x:0,y:0,width:1280,height:720));draw(context)
@@ -173,9 +181,7 @@ final class AppleIntegrationTests: XCTestCase {
             // Real source frames continue arriving while Vision and source
             // confirmation run. Three finite offers ended the stream before
             // a slower second observation and invalidated the pending cue.
-            let feeder = DispatchSource.makeTimerSource(queue:DispatchQueue.global(qos:.userInitiated))
-            feeder.schedule(deadline:.now()+0.5,repeating:.milliseconds(150))
-            feeder.setEventHandler { pipeline.offer(pixels) }; feeder.resume()
+            let feeder = startLiveFrames(pixels,pipeline:pipeline)
             wait(for:[published],timeout:45)
             print("SYNTHETIC_CUE_PIPELINE cueOnly=\(only) \(lastSourceDiagnostic)")
             feeder.cancel(); stopAndDrain(pipeline)
@@ -210,8 +216,9 @@ final class AppleIntegrationTests: XCTestCase {
                 pipeline.configureQuality(q); pipeline.configureCorrections(store.snapshot)
                 var advanced = AdvancedSettings(); advanced.terminology = "We should leave now.=علينا المغادرة الآن."
                 pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-                for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(pixels) } }
-                wait(for:[shown],timeout:45); stopAndDrain(pipeline)
+                let feeder = startLiveFrames(pixels,pipeline:pipeline)
+                defer { feeder.cancel(); stopAndDrain(pipeline) }
+                wait(for:[shown],timeout:45)
             }
         }
     }
@@ -233,14 +240,20 @@ final class AppleIntegrationTests: XCTestCase {
             shown.fulfill()
         }
         defer { stopAndDrain(pipeline) }
+        var lastSourceDiagnostic = "not_sampled"
+        pipeline.onMetrics = { metrics in
+            lastSourceDiagnostic = "state=\(metrics.lastSourceState) confidence=\(metrics.lastSourceConfidence) ocr_ms=\(metrics.ocrMilliseconds) frames=\(metrics.frames) recognitions=\(metrics.recognitions)"
+        }
         var quality = QualitySettings(); quality[.typewriter] = true
         quality.settleSeconds = 3; quality.rememberTypewriter(game:"synthetic-typewriter")
         pipeline.configureQuality(quality)
         pipeline.configureNames(nil,snapshot:GameNamesSnapshot(game:"synthetic-typewriter"))
         var advanced = AdvancedSettings(); advanced.terminology = "Please wait here=انتظر هنا"
         pipeline.configureAdvanced(advanced); pipeline.start(roi:.dialogue,mode:.balanced)
-        for delay in [0.5,0.9,1.3] { DispatchQueue.global().asyncAfter(deadline:.now()+delay) { pipeline.offer(pixels) } }
+        let feeder = startLiveFrames(pixels,pipeline:pipeline)
+        defer { feeder.cancel() }
         wait(for:[shown],timeout:45)
+        print("SYNTHETIC_PRODUCTION_TYPEWRITER_PIPELINE \(lastSourceDiagnostic)")
 #endif
     }
     func testTypewriterUsesTwoActualOCRReadsAndFlagOffPublishesFirstRead() throws {
