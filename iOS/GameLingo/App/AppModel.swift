@@ -14,8 +14,9 @@ final class AppModel: ObservableObject {
             do { try settings.save() } catch { errorMessage = error.localizedDescription }
             pipeline.configure(mode:settings.mode,thermal:ProcessInfo.processInfo.thermalState.rawValue,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
             if oldValue.advanced != settings.advanced { pipeline.configureAdvanced(settings.advanced) }
+            if oldValue.sourceCover.enabled != settings.sourceCover.enabled { pipeline.configureSourceCover(settings.sourceCover.enabled) }
             if oldValue.advanced.backgroundAudio != settings.advanced.backgroundAudio && !applyingProfile { updateBackgroundExperiment() }
-            if oldValue.display != settings.display || oldValue.advanced.showSpeakers != settings.advanced.showSpeakers || oldValue.advanced.speakerColor != settings.advanced.speakerColor { scheduleStyle() }
+            if oldValue.display != settings.display || oldValue.sourceCover != settings.sourceCover || oldValue.advanced.showSpeakers != settings.advanced.showSpeakers || oldValue.advanced.speakerColor != settings.advanced.speakerColor { scheduleStyle() }
             saveCurrentProfile()
         }
     }
@@ -56,6 +57,7 @@ final class AppModel: ObservableObject {
     @Published var tvSpatial = false
     @Published var tvSourceLifetime = false
     @Published private(set) var tvStableCues = false
+    @Published private(set) var tvDialogueCover = false
     @Published private(set) var tvCapabilityStatus = "TV disconnected; capabilities not negotiated."
     @Published private(set) var spatialAcknowledgements = 0
     @Published var tvRegionEditing = false
@@ -200,7 +202,9 @@ final class AppModel: ObservableObject {
         }
     }
 #endif
-    func route(_ message: [String:Any]) {
+    func route(_ rawMessage: [String:Any]) {
+        // A receiver without the explicit capability gets the unchanged card.
+        let message = TVProtocol.coverCompatible(rawMessage,enabled:settings.sourceCover.enabled,supported:tvDialogueCover && tvStableCues && tvSourceLifetime)
         SessionReportRecorder.shared.event("output.route",token:diagnosticToken,fields:["type":message["type"] as? String ?? "unknown","id":message["id"] as? String ?? message["menu_id"] as? String ?? "none","destination":gameOptions.destination.rawValue],every:16)
         let type = message["type"] as? String ?? ""
         guard running || ["subtitle_clear","document_hide","menu_clear"].contains(type) else { SessionReportRecorder.shared.event("output.route_rejected",token:diagnosticToken,fields:["reason":"not_running","type":type]); return }
@@ -231,6 +235,8 @@ final class AppModel: ObservableObject {
             else { SessionReportRecorder.shared.event("menu.transport_rejected",token:diagnosticToken,fields:["reason":tvConnected ? "unsupported_capability" : "not_connected"] ,every:16) }
         }
         if gameOptions.destination.phoneEnabled {
+            // The phone retains its existing local renderer. Source occlusion
+            // requires the TV capability; the settings preview is separate.
             localSubtitles.apply(message,settings:settings.display,now:ProcessInfo.processInfo.systemUptime)
             if type == "menu_clear", message["menu_id"] == nil || message["menu_id"] as? String == localMenuID {
                 localMenuItems = []; localMenuUntil = 0; localMenuID = ""
@@ -676,7 +682,7 @@ final class AppModel: ObservableObject {
         hub.onListenerFailure = { [weak self] in self?.hubStarting = false; self?.scheduleRecovery() }
         let processor = self.pipeline
         hub.onDisconnected = { [weak self] in
-            DispatchQueue.main.async { self?.tvConnected = false; self?.tvCapabilityStatus = "TV disconnected; capabilities not negotiated."; self?.tvDocuments = false; self?.tvSpeakers = false; self?.tvMenus = false; self?.tvSpatial = false; self?.tvSourceLifetime = false; self?.tvStableCues = false; self?.regionTicket = nil; self?.regionGame = nil }
+            DispatchQueue.main.async { self?.tvConnected = false; self?.tvCapabilityStatus = "TV disconnected; capabilities not negotiated."; self?.tvDocuments = false; self?.tvSpeakers = false; self?.tvMenus = false; self?.tvSpatial = false; self?.tvSourceLifetime = false; self?.tvStableCues = false; self?.tvDialogueCover = false; self?.regionTicket = nil; self?.regionGame = nil }
         }
         hub.onConnected = { [weak self] in self?.tvConnected = true }
         hub.onCapabilityStatus = { [weak self] in self?.tvCapabilityStatus = $0 }
@@ -685,7 +691,7 @@ final class AppModel: ObservableObject {
         hub.onCapabilities = { [weak self] in
             self?.tvDocuments = $0.contains("document_v1"); self?.tvSpeakers = $0.contains("speaker_v1")
             self?.tvSpatial = $0.contains("spatial_v1"); self?.tvMenus = $0.contains("menu_v1"); self?.tvRegionEditing = $0.contains("roi_edit_v1"); self?.tvPersistentPreview = $0.contains("persistent_preview_v1")
-            self?.tvSourceLifetime = $0.contains("source_lifetime_v1"); self?.tvStableCues = $0.contains("stable_cue_v1")
+            self?.tvSourceLifetime = $0.contains("source_lifetime_v1"); self?.tvStableCues = $0.contains("stable_cue_v1"); self?.tvDialogueCover = $0.contains("dialogue_cover_v1")
         }
         hub.onRenderSignature = { [weak self] trace in if self?.quality[.punctuationTrace] == true { self?.tvRenderSignature = trace } }
         hub.onDisplayAck = { [weak self] id in
@@ -710,7 +716,9 @@ final class AppModel: ObservableObject {
         pipeline.onError = { [weak self] in self?.errorMessage = $0 }
         let pipeline = self.pipeline
         pipeline.configureAdvanced(settings.advanced)
+        pipeline.configureSourceCover(settings.sourceCover.enabled)
         hub.configureSpeakers(show:settings.advanced.showSpeakers,color:settings.advanced.speakerColor)
+        hub.configure(settings.display,sourceCover:settings.sourceCover)
         remote.onFrame = { [weak pipeline] in pipeline?.offer($0) }
         monitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
@@ -1040,7 +1048,7 @@ final class AppModel: ObservableObject {
     func preview(_ show: Bool) {
         previewActive = show
         let kind = show ? "subtitle_preview_show" : "subtitle_preview_hide"
-        if !show || gameOptions.destination.tvEnabled { hub.configure(settings.display,kind:kind) }
+        if !show || gameOptions.destination.tvEnabled { hub.configure(settings.display,kind:kind,sourceCover:settings.sourceCover) }
         if !show || gameOptions.destination.phoneEnabled { localSubtitles.apply(TVProtocol.envelope(kind),settings:settings.display,now:ProcessInfo.processInfo.systemUptime) }
     }
     private func scheduleStyle() {
@@ -1048,7 +1056,7 @@ final class AppModel: ObservableObject {
         styleTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds:120_000_000)
             guard !Task.isCancelled, let self else { return }
-            self.hub.configure(self.settings.display,showSpeakers:self.settings.advanced.showSpeakers,speakerColor:self.settings.advanced.speakerColor)
+            self.hub.configure(self.settings.display,showSpeakers:self.settings.advanced.showSpeakers,speakerColor:self.settings.advanced.speakerColor,sourceCover:self.settings.sourceCover)
         }
     }
     func move(x: Double,y: Double,step: Double) {

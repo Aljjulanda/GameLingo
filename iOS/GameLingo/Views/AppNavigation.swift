@@ -276,6 +276,7 @@ struct AppearanceOverviewView: View {
     var body: some View {
         Form {
             Section("معاينة المظهر") {
+                NavigationLink("تغطية الحوار الأصلي بالترجمة") { DialogueCoverSettingsView() }
                 Text(LocalSubtitleState.sample)
                     .font(.system(.title3,weight:model.settings.display.bool("bold") ? .bold : .regular))
                     .foregroundColor(Color(hex:model.settings.display.string("text_color")))

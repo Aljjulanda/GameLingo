@@ -1,5 +1,62 @@
 import Foundation
 
+/// Independent global store and wire namespace; legacy display/profile schema is untouched.
+struct SourceCoverSettings: Codable, Equatable {
+    var enabled = false
+    var values: [String:JSONValue] = defaults
+    static let defaults: [String:JSONValue] = [
+        "font_size":.number(48), "min_font_size":.number(32), "font_weight":.number(600), "text_color":.string("#FFFFFF"),
+        "background_color":.string("#101418"), "background_opacity":.number(100),
+        "padding_x":.number(16), "padding_y":.number(12), "offset_x":.number(0), "offset_y":.number(0),
+        "max_width":.number(85), "max_height":.number(40), "max_lines":.number(6), "line_spacing":.number(6),
+        "alignment":.string("center"), "fade_ms":.number(200), "absence_ms":.number(750)
+    ]
+    static let bounds: [String:ClosedRange<Double>] = [
+        "font_size":24...96, "min_font_size":24...64, "font_weight":100...900, "background_opacity":0...100,
+        "padding_x":0...80, "padding_y":0...80, "offset_x":(-10)...10, "offset_y":(-10)...10,
+        "max_width":10...100, "max_height":5...90, "max_lines":1...16, "line_spacing":0...30,
+        "fade_ms":0...1000, "absence_ms":0...2000
+    ]
+    func number(_ key: String) -> Double { if case .number(let n) = values[key] { return n }; return 0 }
+    func string(_ key: String) -> String { if case .string(let s) = values[key] { return s }; return "" }
+    mutating func set(_ key: String, _ value: JSONValue) { values[key] = value; validate() }
+    mutating func validate() {
+        values = Self.defaults.merging(values.filter { Self.defaults[$0.key] != nil }) { _,new in new }
+        for (key,original) in Self.defaults {
+            switch (original,values[key]) {
+            case (.number,.number(let n)):
+                if let range = Self.bounds[key], n.isFinite { values[key] = .number(min(range.upperBound,max(range.lowerBound,n))) }
+                else { values[key] = original }
+            case (.string,.string(let s)):
+                if key.hasSuffix("color") ? s.range(of:"^#[0-9A-Fa-f]{6}$",options:.regularExpression) == nil : !["left","center","right"].contains(s) { values[key] = original }
+            default: values[key] = original
+            }
+        }
+        values["min_font_size"] = .number(min(number("font_size"),number("min_font_size")))
+        values["max_lines"] = .number(number("max_lines").rounded())
+    }
+    var wire: [String:Any] { var result = values.mapValues(\.object); result["enabled"] = enabled; return result }
+    mutating func restoreAppearance() { values = Self.defaults }
+}
+
+/// Full captured image coordinates, top-left origin. No ROI, overscan or TV coordinates on the wire.
+struct DialogueSourceGeometry: Equatable {
+    var box: SourceBox
+    var frameAspect: Double
+    var frameMilliseconds: Int64
+    var valid: Bool { box.isValid && frameAspect.isFinite && (0.5...4).contains(frameAspect) && frameMilliseconds >= 0 }
+    var wire: [String:Any] { ["x":box.x,"y":box.y,"w":box.w,"h":box.h,"frame_aspect":frameAspect,"frame_ms":frameMilliseconds] }
+    // Existing selection uses ROI-projected boxes. With VN's full-buffer handler
+    // those observations already describe the processed full image. Undo ONLY
+    // that legacy selection projection for coverage. A genuinely cropped image
+    // already needs the projection, including its pixel-rounded crop region.
+    static func coverage(_ selected: SourceBox, region: SourceBox, cropped: Bool) -> SourceBox? {
+        guard region.isValid else { return nil }
+        let result = cropped ? selected : SourceBox(x:(selected.x-region.x)/region.w,y:(selected.y-region.y)/region.h,w:selected.w/region.w,h:selected.h/region.h)
+        return result.isValid ? result : nil
+    }
+}
+
 enum LingoError: LocalizedError {
     case invalid(String)
     var errorDescription: String? { if case .invalid(let text) = self { return text }; return nil }
@@ -122,6 +179,8 @@ struct TVSettings: Codable, Equatable {
 }
 
 struct AppSettings: Codable {
+    // Global by design: never part of GameOptions or a game's undo snapshot.
+    var sourceCover = SourceCoverSettings()
     var display = TVSettings()
     var roi = SourceBox.dialogue
     var mode = PerformanceMode.balanced
@@ -129,10 +188,12 @@ struct AppSettings: Codable {
     var localIP = ""
     var dimScreen = false
     var advanced = AdvancedSettings()
-    private enum CodingKeys: String, CodingKey { case display,roi,mode,selectedConsoleID,localIP,dimScreen,advanced }
+    private enum CodingKeys: String, CodingKey { case display,roi,mode,selectedConsoleID,localIP,dimScreen,advanced,sourceCover }
     init() {}
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy:CodingKeys.self)
+        sourceCover = (try? values.decodeIfPresent(SourceCoverSettings.self,forKey:.sourceCover)) ?? SourceCoverSettings()
+        sourceCover.validate()
         display = try values.decodeIfPresent(TVSettings.self,forKey:.display) ?? TVSettings()
         roi = try values.decodeIfPresent(SourceBox.self,forKey:.roi) ?? .dialogue
         mode = try values.decodeIfPresent(PerformanceMode.self,forKey:.mode) ?? .balanced

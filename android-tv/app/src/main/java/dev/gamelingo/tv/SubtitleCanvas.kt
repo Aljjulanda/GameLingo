@@ -28,6 +28,29 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
     var measuredContext: RectF? = null; private set
     var measuredParagraphDirections:List<Int> = emptyList();private set
     private val decorations=java.util.LinkedHashMap<String,SubtitleQuality>()
+    private val coverGeometry=java.util.LinkedHashMap<String,DialogueGeometry>()
+    private val coverFrames=java.util.LinkedHashMap<String,Long>()
+    private val retiredCovers=java.util.LinkedHashSet<String>()
+    private val coverWarnings=mutableSetOf<String>()
+    private var coverPlanKey=""
+    private var coverPlan:DialogueCover.Plan?=null
+    var measuredCover: DialogueCover.Plan?=null; private set
+    private fun clearCovers() {coverGeometry.clear();coverFrames.clear();retiredCovers.clear();measuredCover=null;coverPlanKey="";coverPlan=null}
+    private fun updateCover(message:JSONObject) {
+        message.optString("retire_cover_id").takeIf {it.isNotEmpty()}?.let {
+            coverGeometry.remove(it);retiredCovers.add(it)
+            while(retiredCovers.size>128)retiredCovers.remove(retiredCovers.first())
+        }
+        val id=message.optString("id")
+        if(id in retiredCovers || !message.has("source_geometry"))return
+        val g=DialogueGeometry.parse(message.optJSONObject("source_geometry"))
+        val frame=g?.frame ?: message.optLong("source_frame_ms",message.optLong("frame_ms",0))
+        if(coverFrames[id]?.let {frame<=it}==true)return
+        coverFrames[id]=frame
+        if(g==null)coverGeometry.remove(id) else coverGeometry[id]=g.stabilized(coverGeometry[id])
+        while(coverFrames.size>128)coverFrames.remove(coverFrames.keys.first())
+        while(coverGeometry.size>8)coverGeometry.remove(coverGeometry.keys.first())
+    }
     private data class Queued(val id:String,val text:String,val duration:Long,val receivedAt:Long,val source:String,val box:SourceBox?,val speaker:String,val fresh:Boolean,val meaningful:Boolean,val boundary:String?,val gap:Long,val quality:SubtitleQuality,val generation:Long=-1,val stable:Boolean=false,val replaces:String?=null)
     private val pending=java.util.ArrayDeque<Queued>()
     var style = JSONObject()
@@ -61,7 +84,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
     fun message(message: JSONObject?) {
         val now=SystemClock.elapsedRealtime()
         if (message != null) SessionDiagnostics.event("canvas.message", message.optString("id"), mapOf("queue" to pending.size.toString(), "active" to state.entries.size.toString()))
-        if (message==null) { SessionDiagnostics.event("canvas.connection_clear"); state.clear(); pending.clear();decorations.clear();contextLabel=null;contextUntil=0;document=null;menus.clear();regionEditor.end();onEditingChanged?.invoke(false); invalidate(); return }
+        if (message==null) { clearCovers(); SessionDiagnostics.event("canvas.connection_clear"); state.clear(); pending.clear();decorations.clear();contextLabel=null;contextUntil=0;document=null;menus.clear();regionEditor.end();onEditingChanged?.invoke(false); invalidate(); return }
         if(message.has("settings")) style=message.getJSONObject("settings")
         when(message.optString("type")) {
             "menu_snapshot" -> { menus.apply(message,now);removeCallbacks(tick);post(tick);invalidate() }
@@ -69,6 +92,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
             "roi_edit_start" -> {regionEditor.start(message);onEditingChanged?.invoke(true);invalidate()}
             "roi_edit_end" -> {regionEditor.end();onEditingChanged?.invoke(false);invalidate()}
             "document_show" -> {
+                clearCovers()
                 if(message.optString("translated").length !in 1..2400) return
                 document=message;state.clear();pending.clear();decorations.clear();contextLabel=null;contextUntil=0
                 removeCallbacks(tick);invalidate()
@@ -90,17 +114,20 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
             }
             "subtitle_preview_show" -> { previewActive=true; invalidate() }
             "subtitle_preview_hide" -> {
+                clearCovers()
                 previewActive=false; state.clear();pending.clear();decorations.clear();document=null;contextLabel=null;contextUntil=0;invalidate()
             }
             "subtitle_source_gone" -> {
                 val id=message.optString("id")
-                if(state.sourceGone(id,message.optLong("source_generation",-1))) {
+                val coverStyle=style.optJSONObject("source_cover")
+                val grace=if(coverStyle?.optBoolean("enabled")==true && id in coverGeometry) coverStyle.optLong("absence_ms",750).coerceIn(0,2000) else 0
+                if(state.sourceGone(id,message.optLong("source_generation",-1),now,grace)) {
                     if(!state.acceptsSource(id,now))pending.removeAll {it.id==id}
                 } else state.disappeared(id,now,(n("min_seconds",4.0)*1000).toLong(),(n("disappearance_grace",1.5)*1000).toLong())
                 removeCallbacks(tick); post(tick)
             }
             "subtitle_source_present" -> {
-                state.sourcePresent(message.getString("id"),message.getLong("source_generation"),now,message.optLong("lease_ms",1800))
+                if(state.sourcePresent(message.getString("id"),message.getLong("source_generation"),now,message.optLong("lease_ms",1800),if(message.has("source_frame_ms"))message.getLong("source_frame_ms") else null))updateCover(message)
                 removeCallbacks(tick);post(tick)
             }
             "subtitle_show", "subtitle_update" -> {
@@ -108,6 +135,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
                 if(message.has("source_generation")) {
                     if(!state.sourceShow(eventId,message.getLong("source_generation"),now,message.optLong("source_lease_ms",1800)))return
                 }
+                updateCover(message)
                 if(message.optBoolean("stable_cue",false) && state.renderEntry(eventId)!=null) {
                     SessionDiagnostics.event("subtitle.same_cue_suppressed",eventId);return
                 }
@@ -122,7 +150,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
                 while(pending.size>3) pending.removeFirst()
                 removeCallbacks(tick); post(tick)
             }
-            "subtitle_clear", "subtitle_hide" -> { SessionDiagnostics.event("subtitle.cleared"); state.clear();pending.clear();decorations.clear();contextLabel=null;contextUntil=0;document=null; invalidate() }
+            "subtitle_clear", "subtitle_hide" -> { clearCovers(); SessionDiagnostics.event("subtitle.cleared"); state.clear();pending.clear();decorations.clear();contextLabel=null;contextUntil=0;document=null; invalidate() }
         }
     }
     override fun onDetachedFromWindow() { removeCallbacks(tick); super.onDetachedFromWindow() }
@@ -133,6 +161,7 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
         super.onDraw(canvas)
         val now=SystemClock.elapsedRealtime()
         measuredDocument=null
+        measuredCover=null
         measuredParagraphDirections=emptyList()
         if(regionEditor.active) {regionEditor.draw(canvas,width,height);return}
         if(!previewActive) menus.draw(canvas,width,height,now)
@@ -175,6 +204,30 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
         }
         drawContext(canvas,now)
         if(texts.isEmpty()) return
+        val coverStyle=style.optJSONObject("source_cover")
+        if(coverStyle?.optBoolean("enabled")==true) {
+            val latest=renderEntries.lastOrNull()
+            val geometry=if(previewActive) DialogueGeometry(SourceBox(.25,.73,.50,.13),16.0/9,0) else latest?.let {coverGeometry[it.id]}
+            val text=if(previewActive) SpeakerText.inline("هذه ترجمة عربية أطول قليلًا لاختبار تغطية جميع أسطر الحوار الأصلي دون قص الكلمات.","Alex",b("show_speakers",false),color("speaker_color","#A6C7D8")) else texts.last()
+            if(previewActive && geometry!=null) drawCoverPreviewSource(canvas,geometry)
+            val key=listOf(text.toString(),geometry?.box,geometry?.aspect,coverStyle.toString(),width,height).toString()
+            if(key!=coverPlanKey) { coverPlan=geometry?.let {DialogueCover.plan(text,it,coverStyle,width,height)};coverPlanKey=key }
+            val plan=coverPlan
+            if(plan!=null) {
+                val alpha=if(previewActive || latest==null)1f else state.alpha(latest,now,coverStyle.optLong("fade_ms",200).coerceIn(0,1000))
+                DialogueCover.draw(canvas,plan,coverStyle,alpha);measuredCover=plan
+                measuredParagraphDirections=listOf(plan.layout.getParagraphDirection(0))
+                measuredBoxes=listOf(Pair(plan.mask.width(),plan.mask.height()))
+                if(!previewActive && latest!=null) acknowledge(latest.id,text,plan.layout.getParagraphDirection(0))
+                if(alpha<1f)postInvalidateDelayed(16)
+                return
+            }
+            val reason=if(geometry==null)"missing_geometry" else "readable_layout_does_not_fit"
+            if(coverWarnings.add(reason)) {
+                SessionDiagnostics.event("subtitle.cover_fallback",fields=mapOf("reason" to reason))
+                report(if(geometry==null)"تغطية الحوار: لا تتوفر هندسة موثوقة؛ استُخدم العرض الحالي" else "تغطية الحوار: الحدود لا تكفي لنص مقروء؛ استُخدم العرض الحالي كاملًا")
+            }
+        }
         val density=resources.displayMetrics.density
         ink.typeface=Typeface.create(Typeface.create(style.optString("font_family","sans-serif"),Typeface.NORMAL),maxOf(if(b("bold",false)) 700 else 100,n("font_weight",400.0).toInt().coerceIn(100,900)),false)
         ink.textSize=n("font_size",25.0).coerceIn(10f,100f)*density
@@ -242,6 +295,20 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
             }
             top-=gap;used+=h+gap;drawn++
         }
+    }
+    private fun acknowledge(id:String,text:CharSequence,direction:Int) {
+        if(!acknowledged.add(id))return
+        if(acknowledged.size>128)acknowledged.remove(acknowledged.first())
+        if(traceRequested.contains(id) && onRenderedTrace!=null)onRenderedTrace?.invoke(id,PunctuationTrace.signature(text.toString(),direction))
+        else onRendered?.invoke(id)
+    }
+    private fun drawCoverPreviewSource(canvas:Canvas,g:DialogueGeometry) {
+        // Source underlay remains visible when the user lowers mask opacity.
+        val vw=minOf(width.toDouble(),height*g.aspect).toFloat();val vh=(vw/g.aspect).toFloat()
+        val ox=(width-vw)/2;val oy=(height-vh)/2
+        val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply {color=Color.YELLOW;textSize=36*vh/1080;setShadowLayer(3f,3f,3f,Color.BLACK)}
+        val lines=listOf("Alex: We should leave before the guards return.","Keep close. There is another way through the gate.")
+        lines.forEachIndexed {i,line->canvas.drawText(line,ox+(g.box.x*vw).toFloat(),oy+(g.box.y*vh).toFloat()+paint.textSize*(i+1)*1.2f,paint)}
     }
     private fun drawDocument(canvas: Canvas) {
         val message=document ?: return

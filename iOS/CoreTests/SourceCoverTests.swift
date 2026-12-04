@@ -1,0 +1,117 @@
+import XCTest
+@testable import LingoCore
+
+final class SourceCoverTests: XCTestCase {
+    func testGeometryMovementDoesNotCreateAnotherCueOrTranslationInCoverMode() throws {
+        var tracker = DialogueTracker()
+        let a = SourceBox(x:0.2,y:0.7,w:0.5,h:0.1), b = SourceBox(x:0.02,y:0.2,w:0.8,h:0.2)
+        _ = tracker.observe(text:"Wait here.",box:a,now:0,frameMilliseconds:0,strictIdentity:true,geometryIndependentIdentity:true)
+        let initial = try XCTUnwrap(tracker.current)
+        if case .unchanged = tracker.observe(text:"Wait here.",box:b,now:1,frameMilliseconds:1000,strictIdentity:true,geometryIndependentIdentity:true) {} else { XCTFail("Geometry alone must not translate or allocate another cue") }
+        XCTAssertEqual(tracker.current?.id,initial.id);XCTAssertEqual(tracker.current?.generation,initial.generation)
+        XCTAssertEqual(tracker.current?.box,b)
+        _ = tracker.observe(text:"",box:b,now:2,frameMilliseconds:2000,strictIdentity:true,geometryIndependentIdentity:true)
+        _ = tracker.observe(text:"",box:b,now:3,frameMilliseconds:3000,strictIdentity:true,geometryIndependentIdentity:true)
+        _ = tracker.observe(text:"Wait here.",box:b,now:4,frameMilliseconds:4000,strictIdentity:true,geometryIndependentIdentity:true)
+        XCTAssertNotEqual(tracker.current?.id,initial.id,"Confirmed source gap remains a new event")
+        var legacy = DialogueTracker()
+        _ = legacy.observe(text:"Wait here.",box:a,now:0,frameMilliseconds:0,strictIdentity:true)
+        let old = legacy.current?.id
+        _ = legacy.observe(text:"Wait here.",box:b,now:1,frameMilliseconds:1000,strictIdentity:true)
+        XCTAssertNotEqual(legacy.current?.id,old,"OFF retains existing spatial event policy")
+    }
+    func testOldSettingsMigrateWithoutResettingLegacyAppearance() throws {
+        var old = AppSettings(); old.display.set("font_size",.number(37)); old.localIP = "192.168.1.8"
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(old)) as? [String:Any])
+        raw.removeValue(forKey:"sourceCover")
+        let loaded = try JSONDecoder().decode(AppSettings.self,from:JSONSerialization.data(withJSONObject:raw))
+        XCTAssertFalse(loaded.sourceCover.enabled)
+        XCTAssertEqual(loaded.display,old.display); XCTAssertEqual(loaded.localIP,old.localIP)
+        raw["sourceCover"] = ["enabled":"broken"]
+        let damagedNewSection = try JSONDecoder().decode(AppSettings.self,from:JSONSerialization.data(withJSONObject:raw))
+        XCTAssertEqual(damagedNewSection.display,old.display)
+        XCTAssertFalse(damagedNewSection.sourceCover.enabled)
+    }
+    func testGlobalStoreRoundTripAndSectionOnlyRestore() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:UUID().uuidString))
+        var app = AppSettings(); app.sourceCover.enabled = true
+        app.display.set("font_size",.number(39)); app.sourceCover.set("font_size",.number(70))
+        app.sourceCover.set("min_font_size",.number(40)); app.sourceCover.set("background_opacity",.number(35))
+        try app.save(to:defaults)
+        let loaded = AppSettings.load(from:defaults)
+        XCTAssertEqual(loaded.sourceCover,app.sourceCover)
+        let old = app.display
+        app.sourceCover.restoreAppearance()
+        XCTAssertTrue(app.sourceCover.enabled); XCTAssertEqual(app.sourceCover.number("background_opacity"),100)
+        XCTAssertEqual(app.display,old); XCTAssertEqual(app.display.number("max_entries"),3)
+        app.sourceCover.set("font_size",.number(24)); app.sourceCover.set("min_font_size",.number(64))
+        XCTAssertEqual(app.sourceCover.number("min_font_size"),24)
+        app.sourceCover.set("offset_x",.number(.infinity)); XCTAssertEqual(app.sourceCover.number("offset_x"),0)
+    }
+    func testGameSnapshotsNeverContainGlobalCoverSettings() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = try GameProfileStore(root:root)
+        try store.ensure("game-a",title:"A"); try store.ensure("game-b",title:"B")
+        var options = GameOptions(); options.display.set("font_size",.number(40))
+        try store.update("game-a",options:options); try store.reset("game-a"); try store.undo("game-a")
+        try store.enable("game-a",false); try store.enable("game-a",true)
+        let raw = String(decoding:try Data(contentsOf:root.appendingPathComponent("profiles-v1.json")),as:UTF8.self)
+        XCTAssertFalse(raw.contains("sourceCover")); XCTAssertFalse(raw.contains("source_cover"))
+        XCTAssertEqual(store.profile("game-a")?.options.display.number("font_size"),40)
+    }
+    func testFullBufferCoordinatesUndoLegacyROIProjectionButCropKeepsIt() throws {
+        let roi = SourceBox(x:0.16,y:0.65,w:0.68,h:0.28)
+        let absolute = SourceBox(x:0.25,y:0.76,w:0.45,h:0.09)
+        let projected = SourceBox(x:roi.x+absolute.x*roi.w,y:roi.y+absolute.y*roi.h,w:absolute.w*roi.w,h:absolute.h*roi.h)
+        let restored = try XCTUnwrap(DialogueSourceGeometry.coverage(projected,region:roi,cropped:false))
+        for (a,b) in zip([restored.x,restored.y,restored.w,restored.h],[absolute.x,absolute.y,absolute.w,absolute.h]) { XCTAssertEqual(a,b,accuracy:1e-9) }
+        XCTAssertEqual(DialogueSourceGeometry.coverage(projected,region:roi,cropped:true),projected)
+        XCTAssertNil(DialogueSourceGeometry.coverage(SourceBox(x:0,y:0,w:1,h:1),region:roi,cropped:false))
+    }
+    func testCoverageIncludesDetachedSpeakerAndEverySelectedWrappedLine() throws {
+        let label = OCRLine(text:"JOHN",box:SourceBox(x:0.3,y:0.72,w:0.08,h:0.025))
+        let a = OCRLine(text:"We must leave now.",box:SourceBox(x:0.3,y:0.76,w:0.4,h:0.03))
+        let b = OCRLine(text:"before the guards return.",box:SourceBox(x:0.3,y:0.80,w:0.4,h:0.03))
+        var selector = DialogueSelection()
+        let reading = DialogueObservation.resolve([label,a,b],roi:.dialogue,knownNames:"JOHN",selector:&selector)
+        XCTAssertEqual(reading.content.speaker,"JOHN")
+        let coverage = try XCTUnwrap(reading.content.sourceCoverage)
+        for line in [label,a,b] { XCTAssertTrue(coverage.contains(line.box)) }
+        XCTAssertGreaterThan(reading.box.y,coverage.y,"Legacy body anchor remains independent of the source mask")
+    }
+    func testIncompleteBlockAndInterveningUICannotAuthorizeMask() {
+        let a = OCRLine(text:"We must leave now.",box:SourceBox(x:0.3,y:0.75,w:0.4,h:0.03))
+        let b = OCRLine(text:"before they return.",box:SourceBox(x:0.3,y:0.79,w:0.4,h:0.03))
+        XCTAssertNil(DialogueObservation.completeCoverage(a.box,lines:[a,b],selected:[a]))
+        let hud = OCRLine(text:"HP 100",box:SourceBox(x:0.4,y:0.782,w:0.1,h:0.008))
+        XCTAssertNil(DialogueObservation.completeCoverage(StructuredDialogue.union([a,b]),lines:[a,b,hud],selected:[a,b]))
+        let outside = OCRLine(text:"Inventory",box:SourceBox(x:0.02,y:0.2,w:0.1,h:0.04))
+        XCTAssertNotNil(DialogueObservation.completeCoverage(a.box,lines:[a,outside],selected:[a]))
+    }
+    func testSelectorLineCapCannotClaimCoverageForLongerSourceBlock() {
+        let label = OCRLine(text:"JOHN",box:SourceBox(x:0.3,y:0.70,w:0.08,h:0.02))
+        let body = (0..<6).map { index in OCRLine(text:"We should keep moving before they return \(index).",box:SourceBox(x:0.3,y:0.74+Double(index)*0.028,w:0.4,h:0.025)) }
+        let ui = OCRLine(text:"Press X to jump",box:SourceBox(x:0.02,y:0.2,w:0.2,h:0.03))
+        var selector = DialogueSelection()
+        let reading = DialogueObservation.resolve([label]+body+[ui],roi:.dialogue,knownNames:"JOHN",selector:&selector)
+        XCTAssertFalse(reading.content.text.isEmpty)
+        XCTAssertFalse(reading.content.text.contains("Press X"))
+        XCTAssertNil(reading.content.sourceCoverage,"An excluded continuation requires legacy fallback, not a partial source mask")
+    }
+    func testProtocolIsCapabilityGatedAndDoesNotChangeTranslationOrLifetime() {
+        let geometry = DialogueSourceGeometry(box:.dialogue,frameAspect:16/9,frameMilliseconds:100)
+        var job = DialogueJob(id:"cue",text:"Please wait.",generation:1,correction:false,box:.dialogue,frameMilliseconds:100)
+        job.sourceGeometry = geometry
+        let raw = TVProtocol.subtitle(job,arabic:"انتظر.",now:200)
+        XCTAssertNotNil(raw["source_geometry"])
+        let old = TVProtocol.coverCompatible(raw,enabled:true,supported:false)
+        XCTAssertNil(old["source_geometry"]); XCTAssertEqual(old["translated"] as? String,"انتظر.")
+        XCTAssertEqual(old["source_generation"] as? Int,1); XCTAssertEqual(old["expires_at"] as? Int64,8200)
+        XCTAssertNil(TVProtocol.coverCompatible(raw,enabled:false,supported:true)["source_geometry"])
+        XCTAssertNotNil(TVProtocol.coverCompatible(raw,enabled:true,supported:true)["source_geometry"])
+        XCTAssertFalse(TVCapabilities(features:TVCapabilities.supported,revision:99).features.contains("dialogue_cover_v1"))
+        XCTAssertFalse(TVCapabilities(features:["stable_cue_v1"],revision:1).features.contains("dialogue_cover_v1"))
+    }
+}

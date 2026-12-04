@@ -38,4 +38,7 @@ jobs:
         if: always()
         with:
           name: GameLingo-TV-tests
-          path: android-tv/app/build/reports/tests/testDebugUnitTest
+          path: |
+            android-tv/app/build/reports/tests/testDebugUnitTest
+            android-tv/app/build/reports/quality-rendering
+            android-tv/app/build/test-results/testDebugUnitTest

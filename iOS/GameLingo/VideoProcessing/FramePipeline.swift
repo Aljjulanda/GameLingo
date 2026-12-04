@@ -152,6 +152,10 @@ final class FramePipeline {
     private var tracker = DialogueTracker()
     private var sourceStability = DialogueSourceStability()
     private var visibleCue: String?
+    private var geometryCue: String?
+    private var latestSourceGeometry: DialogueSourceGeometry?
+    private var sourceCoverEnabled = false
+    func configureSourceCover(_ enabled: Bool) { queue.async { self.sourceCoverEnabled = enabled } }
     private var sourceObservedAt = 0.0
     private var advanced = AdvancedSettings()
     private var quality = QualitySettings()
@@ -544,9 +548,10 @@ final class FramePipeline {
                 SessionReportRecorder.shared.event("dialogue.recognition_uncertain",token:diagnostic,every:16)
                 return
             }
-            switch tracker.observe(text:content.text,box:box,now:now,frameMilliseconds:stamp,speaker:content.speaker,confidence:ocr.confidence,strictIdentity:true) {
+            switch tracker.observe(text:content.text,box:box,now:now,frameMilliseconds:stamp,speaker:content.speaker,confidence:ocr.confidence,strictIdentity:true,geometryIndependentIdentity:sourceCoverEnabled) {
             case .unchanged: SessionReportRecorder.shared.event("dialogue.dedup_unchanged",token:diagnostic,every:64); SessionReportRecorder.shared.event("dialogue.no_translation_needed",token:diagnostic,fields:["reason":"same_cue_or_absence_pending"],every:64)
             case .gone(let id):
+                geometryCue = nil; latestSourceGeometry = nil
                 SessionReportRecorder.shared.event("dialogue.source_gone",token:diagnostic,fields:["id":id])
                 translator.cancel(); pending = nil
                 publish(TVProtocol.envelope("subtitle_source_gone",fields:["id":visibleCue ?? id,"source_generation":Int(tracker.generation)])); visibleCue = nil; lastTextChange = now
@@ -570,7 +575,14 @@ final class FramePipeline {
                 pending = job; lastTextChange = now; submit()
             }
             if !content.text.isEmpty, let current = tracker.current {
-                publish(TVProtocol.envelope("subtitle_source_present",fields:["id":current.id,"source_generation":Int(current.generation),"lease_ms":1800]))
+                geometryCue = current.id
+                latestSourceGeometry = ocr.sourceCoverage.map { DialogueSourceGeometry(box:$0,frameAspect:Double(CVPixelBufferGetWidth(buffer))/Double(CVPixelBufferGetHeight(buffer)),frameMilliseconds:stamp) }
+                var presence: [String:Any] = ["id":current.id,"source_generation":Int(current.generation),"lease_ms":1800,"source_frame_ms":stamp]
+                presence["source_geometry"] = (latestSourceGeometry.flatMap { $0.valid ? $0.wire : nil } as Any?) ?? NSNull()
+                // Retire only the old occluder while the replacement translation
+                // resolves. Its readable legacy card remains until atomic swap.
+                if let previous = visibleCue, previous != current.id { presence["retire_cover_id"] = previous }
+                publish(TVProtocol.envelope("subtitle_source_present",fields:presence))
             }
 #if GAMELINGO_TYPEWRITER_RESEARCH
             if let held = heldPublication, tracker.current?.id != held.job.id { heldPublication = nil }
@@ -848,6 +860,7 @@ final class FramePipeline {
                         guard self.isActive(), epoch == self.runID, self.tracker.accepts(job,strict:true), correctionScope == self.correctionSnapshot.scopeKey, contextKey == self.outputContextKey else { return }
                     }
                     var delivered = job
+                    if self.geometryCue == job.id { delivered.sourceGeometry = self.latestSourceGeometry }
                     var displayGeneration = job.generation
                     if let current = self.tracker.current, current.id == job.id,
                        DialogueText.exactWords(current.text) == DialogueText.exactWords(job.text) {

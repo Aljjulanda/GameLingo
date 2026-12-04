@@ -8,22 +8,31 @@ class SubtitleState {
     private data class SourceLease(var generation:Long,var until:Long,var closed:Boolean=false)
     private val sourceLeases=java.util.LinkedHashMap<String,SourceLease>()
     private val frozen=java.util.LinkedHashSet<String>()
-    fun sourcePresent(id:String,generation:Long,now:Long,lease:Long=1800) {
+    private val sourceFrames=java.util.LinkedHashMap<String,Long>()
+    fun sourcePresent(id:String,generation:Long,now:Long,lease:Long=1800,frame:Long?=null):Boolean {
         val old=sourceLeases[id]
-        if(old!=null && (old.closed || generation<old.generation))return
+        if(old!=null && (old.closed || generation<old.generation))return false
+        if(frame!=null) {
+            if(sourceFrames[id]?.let {frame<=it}==true)return false
+            sourceFrames[id]=frame
+            while(sourceFrames.size>128)sourceFrames.remove(sourceFrames.keys.first())
+        }
         val deadline=now+lease.coerceIn(200,2000)
         sourceLeases[id]=SourceLease(generation,deadline)
         while(sourceLeases.size>128)sourceLeases.remove(sourceLeases.keys.first())
         entries.firstOrNull {it.id==id}?.until=deadline
+        return true
     }
-    fun sourceGone(id:String,generation:Long):Boolean {
+    fun sourceGone(id:String,generation:Long,now:Long=0,grace:Long=0):Boolean {
         val old=sourceLeases[id] ?: run {
             if(generation<0)return false
             sourcePresent(id,generation,0);sourceLeases[id]!!
         }
         if(generation<old.generation)return true
+        if(old.closed)return true
         old.closed=true;old.generation=generation
-        entries.removeAll {it.id==id}
+        if(grace>0) entries.firstOrNull {it.id==id}?.let {it.until=now+grace.coerceAtMost(2000)}
+        else entries.removeAll {it.id==id}
         return true
     }
     fun acceptsSource(id:String,now:Long):Boolean=sourceLeases[id]?.let {!it.closed && it.until>now} ?: true
@@ -188,6 +197,6 @@ class SubtitleState {
     }
     fun alpha(entry: SubtitleEntry, now: Long, fade: Long): Float =
         if (fade <= 0) 1f else ((entry.until-now).toFloat()/fade).coerceIn(0f,1f)
-    fun clear() { entries.clear(); seen.clear();aliases.clear();visuallySuperseded.clear();semanticKeys.clear();sourceLeases.clear();frozen.clear() }
+    fun clear() { entries.clear(); seen.clear();aliases.clear();visuallySuperseded.clear();semanticKeys.clear();sourceLeases.clear();sourceFrames.clear();frozen.clear() }
 }
 

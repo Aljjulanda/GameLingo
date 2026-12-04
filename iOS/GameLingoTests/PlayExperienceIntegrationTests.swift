@@ -6,6 +6,46 @@ import Vision
 @testable import GameLingo
 
 final class PlayExperienceIntegrationTests: XCTestCase {
+    @MainActor
+    func testSourceCoverIsGlobalAcrossRealProfileApplyDisableResetAndUndo() async throws {
+        let previous = AppSettings.load(), originalQuality = QualitySettings.load()
+        defer { try? previous.save(); originalQuality.save() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let model = AppModel(profileRoot:root)
+        for _ in 0..<100 { if !model.gameProfiles.isEmpty { break }; try await Task.sleep(nanoseconds:50_000_000) }
+        XCTAssertFalse(model.gameProfiles.isEmpty)
+        let initialGame = model.currentGame
+        model.settings.sourceCover.enabled = true
+        model.settings.sourceCover.set("font_size",.number(67));model.settings.sourceCover.set("offset_x",.number(3))
+        let expected = model.settings.sourceCover
+        model.addGame(title:"Cover global fixture")
+        for _ in 0..<100 { if model.currentGame != initialGame { break }; try await Task.sleep(nanoseconds:50_000_000) }
+        XCTAssertNotEqual(model.currentGame,initialGame)
+        for action in ["disable","enable","reset","undo"] {
+            model.changeProfile(action); XCTAssertEqual(model.settings.sourceCover,expected,action)
+        }
+        model.selectGame(initialGame)
+        for _ in 0..<100 { if model.currentGame == initialGame { break }; try await Task.sleep(nanoseconds:50_000_000) }
+        XCTAssertEqual(model.currentGame,initialGame);XCTAssertEqual(model.settings.sourceCover,expected)
+        model.stop(); await model.settlePipelineConfiguration()
+    }
+    func testCoverageGeometryMatchesVisionFullImageAndInwardRoundedManualCrop() throws {
+        let pixels = try frame([("We must not leave John behind.",CGPoint(x:230,y:520),.white)])
+        let roi = SourceBox(x:0.0803,y:0.6503,w:0.8703,h:0.2503)
+        let request = VNRecognizeTextRequest();request.recognitionLanguages = ["en-US"];request.recognitionLevel = .accurate;request.usesLanguageCorrection = true;request.usesCPUOnly = true
+        request.regionOfInterest = CGRect(x:roi.x,y:1-roi.y-roi.h,width:roi.w,height:roi.h)
+        try VNImageRequestHandler(cvPixelBuffer:pixels,orientation:.up,options:[:]).perform([request])
+        let observation = try XCTUnwrap(request.results?.first)
+        let raw = observation.boundingBox
+        let expected = SourceBox(x:raw.minX,y:1-raw.maxY,w:raw.width,h:raw.height)
+        for manual in [false,true] {
+            let ocr = VisionDialogueOCR(softwareImageContext:true);ocr.strictRegion = manual;ocr.setBackground(true)
+            _ = try ocr.recognize(pixels,roi:roi);_ = try ocr.recognize(pixels,roi:roi)
+            let actual = try XCTUnwrap(ocr.sourceCoverage,"\(manual ? "manual crop" : "full buffer ROI") must have selected coverage")
+            for (a,b) in zip([actual.x,actual.y,actual.w,actual.h],[expected.x,expected.y,expected.w,expected.h]) { XCTAssertEqual(a,b,accuracy:0.012) }
+        }
+    }
     /// Investigation only; not included in the release acceptance selection.
     func testDiagnoseFirstCorpusFrameAndRawVisionConfidence() throws {
         let source = "Do not open that door."

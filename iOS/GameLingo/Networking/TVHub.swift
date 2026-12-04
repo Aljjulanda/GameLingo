@@ -28,6 +28,9 @@ final class TVHub {
     private var generation = 0
     private var sequence = TVSequence()
     private var settings = TVSettings()
+    private var sourceCover = SourceCoverSettings()
+    private var coverRevision: Int64 = 0
+    private var coverSupported = false
     private var pin = ""
     private var deadline: TimeInterval = 0
     private var failures = 0
@@ -134,6 +137,10 @@ final class TVHub {
     }
     private var settingsWire: [String:Any] {
         var value = settings.wire; value["show_speakers"] = showSpeakers; value["speaker_color"] = speakerColor
+        var negotiatedCover = sourceCover
+        negotiatedCover.enabled = sourceCover.enabled && coverSupported
+        value["source_cover"] = negotiatedCover.wire
+        value["revision"] = max(settings.revision,coverRevision)
         return value
     }
     private let testingLoopback: Bool
@@ -411,6 +418,7 @@ final class TVHub {
         authenticated = true
         lastPong = ProcessInfo.processInfo.systemUptime
         let capabilities = TVCapabilities(features:message["features"] as? [String] ?? [],revision:message["capability_revision"] as? Int)
+        coverSupported = ["dialogue_cover_v1","stable_cue_v1","source_lifetime_v1"].allSatisfy { capabilities.features.contains($0) }
         diagnosticSupported = capabilities.features.contains("diagnostics_v1")
         diagnosticBegan = false; diagnosticPending = nil
         // Cursor survives transport reconnect; a new receiver process explicitly resets it.
@@ -473,9 +481,13 @@ final class TVHub {
             } catch { DispatchQueue.main.async { completion(.failure(error)) } }
         }
     }
-    func configure(_ value: TVSettings, kind: String = "settings_sync", showSpeakers: Bool? = nil, speakerColor: String? = nil) {
+    func configure(_ value: TVSettings, kind: String = "settings_sync", showSpeakers: Bool? = nil, speakerColor: String? = nil, sourceCover: SourceCoverSettings? = nil) {
         queue.async { [self] in
             settings = value
+            if let sourceCover, self.sourceCover != sourceCover {
+                self.sourceCover = sourceCover
+                coverRevision = max(max(settings.revision,coverRevision)+1,Self.now())
+            }
             if kind == "subtitle_preview_show" { previewActive = true }
             if kind == "subtitle_preview_hide" { previewActive = false }
             if let showSpeakers { self.showSpeakers = showSpeakers }

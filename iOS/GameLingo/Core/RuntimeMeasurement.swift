@@ -49,13 +49,13 @@ struct RuntimeMeasurement {
 /// Do not let an unknown/future capability revision silently authorize overlays.
 struct TVCapabilities {
     static let revision = 1
-    static let supported = ["document_v1","speaker_v1","display_ack","menu_v1","spatial_v1","source_lifetime_v1","roi_edit_v1","persistent_preview_v1","spatial_ack_v1","diagnostics_v1","stable_cue_v1"]
+    static let supported = ["document_v1","speaker_v1","display_ack","menu_v1","spatial_v1","source_lifetime_v1","roi_edit_v1","persistent_preview_v1","spatial_ack_v1","diagnostics_v1","stable_cue_v1","dialogue_cover_v1"]
     var features: [String]
     var reason: String
     init(features: [String], revision: Int?) {
         self.features = Array(Set(features.prefix(32)).intersection(Self.supported)).sorted()
         if let revision, revision != Self.revision {
-            self.features.removeAll { ["menu_v1","spatial_v1","spatial_ack_v1","stable_cue_v1"].contains($0) }
+            self.features.removeAll { ["menu_v1","spatial_v1","spatial_ack_v1","stable_cue_v1","dialogue_cover_v1"].contains($0) }
             reason = "Unsupported TV capability revision \(revision); subtitles remain available."
         } else if !self.features.contains("menu_v1") || !self.features.contains("spatial_v1") {
             reason = "Authenticated TV lacks menu_v1/spatial_v1; update the TV receiver. Subtitles remain available."

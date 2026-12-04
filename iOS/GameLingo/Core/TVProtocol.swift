@@ -1,6 +1,14 @@
 import Foundation
 
 enum TVProtocol {
+    static func coverCompatible(_ raw: [String:Any], enabled: Bool, supported: Bool) -> [String:Any] {
+        guard enabled && supported else {
+            var legacy = raw
+            for key in ["source_geometry","retire_cover_id","source_frame_ms"] { legacy.removeValue(forKey:key) }
+            return legacy
+        }
+        return raw
+    }
     static let port: UInt16 = 38443
     static let maximumBytes = 16384
     static func envelope(_ type: String, fields: [String: Any] = [:]) -> [String: Any] {
@@ -30,6 +38,7 @@ enum TVProtocol {
         fields["source_generation"] = Int(sourceGeneration ?? job.generation)
         fields["source_lease_ms"] = 1800
         fields["meaningful_correction"] = job.meaningfulCorrection
+        if let geometry = job.sourceGeometry, geometry.valid { fields["source_geometry"] = geometry.wire }
         if !job.eventBoundary.isEmpty { fields["event_boundary"] = job.eventBoundary; fields["source_gap_ms"] = job.sourceGapMilliseconds }
         if let speaker = job.speaker {
             var label = ["name":String(speaker.prefix(40))]

@@ -95,7 +95,9 @@ enum DialogueText {
 }
 
 struct DialogueJob: Equatable {
-    let id: String, text: String, generation: UInt64, correction: Bool, box: SourceBox, frameMilliseconds: Int64
+    let id: String, text: String, generation: UInt64, correction: Bool
+    var box: SourceBox
+    let frameMilliseconds: Int64
     var speaker: String? = nil
     var confidence: Double = 1
     var meaningfulCorrection = false
@@ -105,6 +107,7 @@ struct DialogueJob: Equatable {
     var cue: String? = nil
     var speakerArabic: String? = nil
     var speakerConfidence: Double? = nil
+    var sourceGeometry: DialogueSourceGeometry? = nil
 }
 
 enum Observation {
@@ -130,7 +133,7 @@ struct DialogueTracker {
     var needsAbsenceConfirmation: Bool { current != nil && emptySince != nil }
     static let dropoutGrace: TimeInterval = 0.75
     mutating func markInterrupted() { suppressContinuingCurrent = current != nil; empty = 0; emptySince = nil }
-    mutating func observe(text raw: String, box: SourceBox, now: TimeInterval, frameMilliseconds: Int64, speaker: String? = nil, confidence: Double = 1, strictIdentity: Bool = false) -> Observation {
+    mutating func observe(text raw: String, box: SourceBox, now: TimeInterval, frameMilliseconds: Int64, speaker: String? = nil, confidence: Double = 1, strictIdentity: Bool = false, geometryIndependentIdentity: Bool = false) -> Observation {
         let text = String(DialogueText.normalized(raw).prefix(1800))
         guard !text.isEmpty else {
             if emptySince == nil { emptySince = now }
@@ -150,8 +153,9 @@ struct DialogueTracker {
                 lastSeen = now; duplicatesSuppressed += 1; return .unchanged
             }
         }
-        if let old = current, (strictIdentity ? speakerKey(speaker) == speakerKey(old.speaker) : (speaker == nil || speakerKey(speaker) == speakerKey(old.speaker))), (strictIdentity ? DialogueSourceStability.key(text) == DialogueSourceStability.key(old.text) : DialogueText.exactWords(text) == DialogueText.exactWords(old.text)), box.isAdjacent(to: old.box) {
+        if let old = current, (strictIdentity ? speakerKey(speaker) == speakerKey(old.speaker) : (speaker == nil || speakerKey(speaker) == speakerKey(old.speaker))), (strictIdentity ? DialogueSourceStability.key(text) == DialogueSourceStability.key(old.text) : DialogueText.exactWords(text) == DialogueText.exactWords(old.text)), geometryIndependentIdentity || box.isAdjacent(to: old.box) {
             lastSeen = now
+            if geometryIndependentIdentity { current?.box = box }
             duplicatesSuppressed += 1
             return .unchanged
         }

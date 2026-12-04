@@ -12,6 +12,8 @@ enum StructuredDialogue {
         let content: DialogueContent
         let box: SourceBox
         let confidence: Double
+        var coverageBox: SourceBox? = nil
+        var coverageLines: [OCRLine]? = nil
     }
     static func union(_ lines: [OCRLine]) -> SourceBox {
         if lines.count == 1 { return lines[0].box }
@@ -77,7 +79,7 @@ enum StructuredDialogue {
                 let text = body.map { $0 == line ? parsed.text : $0.text }.joined(separator:" ")
                 var content = parsed
                 content = DialogueContent(text:DialogueText.normalized(text),speaker:speaker,uncertainSpeaker:parsed.uncertainSpeaker,engineText:parsed.engineText.map { _ in ([parsed.engineText ?? ""]+body.filter{$0 != line}.map(\.text)).joined(separator:" ") },cue:parsed.cue,speakerHidden:parsed.speakerHidden,labelForm:parsed.labelForm,speakerConfidence:parsed.speakerConfidence)
-                return Reading(content:content,box:union(body),confidence:body.map(\.confidence).min() ?? 0)
+                return Reading(content:content,box:union(body),confidence:body.map(\.confidence).min() ?? 0,coverageLines:body)
             }
         }
         for label in safe where isName(label) || (quality[.speakerClassification] && SpeakerEvidence.shape(label.text) && !SpeakerEvidence.excluded(label.text) && label.text.first?.isUppercase == true) {
@@ -104,7 +106,7 @@ enum StructuredDialogue {
                 content = DialogueContent.parse(label.text+"\n"+body.map(\.text).joined(separator:" "),knownNames:knownNames,separateLabel:true,confidence:min(label.confidence,body.map(\.confidence).min() ?? 0),quality:quality)
             } else { content = DialogueContent(text:DialogueText.normalized(body.map(\.text).joined(separator:" ")),speaker:DialogueContent.speakerLabel(label.text),labelForm:.separate) }
             content.speakerConfidence = label.confidence
-            return Reading(content:content,box:union(body),confidence:body.map(\.confidence).min() ?? 0)
+            return Reading(content:content,box:union(body),confidence:body.map(\.confidence).min() ?? 0,coverageBox:union(body+[label]),coverageLines:body+[label])
         }
         return nil
     }
@@ -174,7 +176,22 @@ struct PostOCRReading {
 }
 
 enum DialogueObservation {
+    /// A capped selector must not claim full coverage while an aligned adjacent
+    /// OCR line remains outside its block. Fail closed; never expand selection
+    /// or translate neighbouring UI just to obtain a larger mask.
+    static func completeCoverage(_ bounds: SourceBox?, lines: [OCRLine], selected: [OCRLine]) -> SourceBox? {
+        guard let bounds, bounds.isValid else { return nil }
+        for line in lines where line.box.isValid && line.confidence >= 0.2 && !selected.contains(line) {
+            let b = line.box
+            let overlap = min(bounds.x+bounds.w,b.x+b.w)-max(bounds.x,b.x)
+            let gap = max(b.y-bounds.y-bounds.h,bounds.y-b.y-b.h,0)
+            if bounds.contains(b,tolerance:0.002) { return nil }
+            if overlap > min(bounds.w,b.w)*0.3 && gap <= max(0.008,1.4*b.h) { return nil }
+        }
+        return bounds
+    }
     static func resolve(_ lines: [OCRLine], roi: SourceBox, knownNames: String, selector: inout DialogueSelection, quality: QualitySettings = QualitySettings()) -> PostOCRReading {
+        let coverageEvidence = lines
         let known = Set(knownNames.split(separator:",").map{DialogueText.normalized(String($0)).lowercased()})
         var filtered = lines.filter { line in
             let label = line.text.split(separator:":",maxSplits:1,omittingEmptySubsequences:false)
@@ -189,7 +206,9 @@ enum DialogueObservation {
         }
         let lines = filtered
         if let reading = StructuredDialogue.resolve(lines,roi:roi,knownNames:knownNames,quality:quality) {
-            return PostOCRReading(content:reading.content,rawText:reading.content.text,box:reading.box,confidence:reading.confidence,separateSpeakerLabel:reading.content.speaker != nil)
+            var content = reading.content
+            content.sourceCoverage = completeCoverage(reading.coverageBox ?? reading.box,lines:coverageEvidence,selected:reading.coverageLines ?? [])
+            return PostOCRReading(content:content,rawText:reading.content.text,box:reading.box,confidence:reading.confidence,separateSpeakerLabel:reading.content.speaker != nil)
         }
         let selected = selector.select(lines,roi:roi,quality:quality)
         let confidence = selected.map(\.confidence).min() ?? 0
@@ -197,7 +216,8 @@ enum DialogueObservation {
         let separate = ordered.count >= 2 && ordered[0].box.w < ordered[1].box.w*0.5 && ordered[0].box.h <= ordered[1].box.h*1.1
         guard !selected.isEmpty else { return PostOCRReading(content:DialogueContent(text:"",speaker:nil),rawText:"",box:roi,confidence:0,separateSpeakerLabel:false) }
         let text = String(selected.map(\.text).joined(separator:"\n").prefix(1800))
-        let content = DialogueContent.parse(text,knownNames:knownNames,separateLabel:separate,confidence:confidence,quality:quality)
+        var content = DialogueContent.parse(text,knownNames:knownNames,separateLabel:separate,confidence:confidence,quality:quality)
+        content.sourceCoverage = completeCoverage(StructuredDialogue.union(selected),lines:coverageEvidence,selected:selected)
         let x = selected.map(\.box.x).min()!, y = selected.map(\.box.y).min()!
         let right = selected.map { $0.box.x+$0.box.w }.max()!, bottom = selected.map { $0.box.y+$0.box.h }.max()!
         return PostOCRReading(content:content,rawText:text,box:SourceBox(x:x,y:y,w:right-x,h:bottom-y),confidence:confidence,separateSpeakerLabel:separate)

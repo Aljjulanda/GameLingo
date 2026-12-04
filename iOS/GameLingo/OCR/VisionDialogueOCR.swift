@@ -116,6 +116,7 @@ final class VisionDialogueOCR {
     private(set) var sourceAbsent = false
     private(set) var separateSpeakerLabel = false
     private(set) var content = DialogueContent(text:"",speaker:nil)
+    private(set) var sourceCoverage: SourceBox?
     private(set) var punctuationTrace = ""
     private func project(_ b: CGRect, roi: SourceBox) -> SourceBox {
         SourceBox(x:roi.x+Double(b.minX)*roi.w,y:roi.y+Double(1-b.maxY)*roi.h,w:Double(b.width)*roi.w,h:Double(b.height)*roi.h)
@@ -184,6 +185,9 @@ final class VisionDialogueOCR {
         if dictionary != dictionaryKey {
             request.customWords = dictionary.map { VisionNameDictionary.words([$0]) } ?? []; dictionaryKey = dictionary
         }
+        // Match the actual inward-rounded pixels, not the unrounded manual ROI.
+        let fw = Double(CVPixelBufferGetWidth(buffer)), fh = Double(CVPixelBufferGetHeight(buffer))
+        let roundedRegion = SourceBox(x:ceil(roi.x*fw)/fw,y:ceil(roi.y*fh)/fh,w:(floor((roi.x+roi.w)*fw)-ceil(roi.x*fw))/fw,h:(floor((roi.y+roi.h)*fh)-ceil(roi.y*fh))/fh)
         if strictRegion { try perform(VNImageRequestHandler(cgImage:cropped(buffer,roi:roi),orientation:.up,options:[:]),requests:[request]) }
         else { try perform(VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up,options:[:]),requests:[request]) }
         sourceAbsent = (request.results ?? []).isEmpty
@@ -208,6 +212,15 @@ final class VisionDialogueOCR {
         let reading = DialogueObservation.resolve(lines,roi:roi,knownNames:knownNames,selector:&selector,quality:quality)
         SessionReportRecorder.shared.event("ocr.normalized_segmented_selected",token:diagnostic,fields:["observations":String(request.results?.count ?? 0),"segments":String(lines.count),"low_confidence_filtered":String(diagnosticLowConfidence),"selected_characters":String(reading.content.text.count),"confidence":String(reading.confidence),"stage_ms":String((ProcessInfo.processInfo.systemUptime-diagnosticStarted)*1000),"result":reading.content.text.isEmpty ? "empty_or_rejected" : "selected","selected_raw_sample":SessionReportRecorder.safeText(reading.rawText)],every:16)
         confidence = reading.confidence; content = reading.content; separateSpeakerLabel = reading.separateSpeakerLabel
+        sourceCoverage = reading.content.sourceCoverage.flatMap { selected in
+            guard let box = DialogueSourceGeometry.coverage(selected,region:roi,cropped:strictRegion) else { return nil }
+            if !strictRegion { return box }
+            // A glyph touching a crop edge may continue outside the manual
+            // selection. Its full source extent is unknown: use the old card.
+            if box.x <= roi.x+1/fw || box.y <= roi.y+1/fh || box.x+box.w >= roi.x+roi.w-1/fw || box.y+box.h >= roi.y+roi.h-1/fh { return nil }
+            // Selection still uses the original ROI for legacy behavior.
+            return SourceBox(x:roundedRegion.x+(box.x-roi.x)/roi.w*roundedRegion.w,y:roundedRegion.y+(box.y-roi.y)/roi.h*roundedRegion.h,w:box.w/roi.w*roundedRegion.w,h:box.h/roi.h*roundedRegion.h)
+        }
         return (reading.rawText,reading.box)
     }
     func select(_ lines: [OCRLine], roi: SourceBox) -> [OCRLine] { selector.select(lines,roi:roi) }
