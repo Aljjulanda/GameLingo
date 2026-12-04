@@ -41,7 +41,24 @@ final class LocalizationPickerUITests: XCTestCase {
     }
     private func importButton() -> XCUIElement {
         let button = app.buttons["gamePacks.import"]
-        for _ in 0..<20 { if button.isHittable { break }; app.swipeDown() }
+        for _ in 0..<20 {
+            if button.exists {
+                let frame = button.frame
+                let top = app.navigationBars.firstMatch.frame.maxY
+                let bottom = app.tabBars.firstMatch.frame.minY
+                // A reused Form cell can expose an invalid activation point
+                // during scrolling. Locate the whole row geometrically first;
+                // waitFinished still requires enabled + hittable after settling.
+                if frame.width > 0, frame.height > 0,
+                   frame.minY > top, frame.maxY < bottom {
+                    Thread.sleep(forTimeInterval:0.35)
+                    if button.frame == frame { return button }
+                    continue
+                }
+            }
+            app.collectionViews.firstMatch.swipeDown()
+        }
+        XCTFail("Import button did not settle inside the library viewport")
         return button
     }
     private func waitFinished(filename: String) throws {
