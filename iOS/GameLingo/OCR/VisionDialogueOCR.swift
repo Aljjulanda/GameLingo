@@ -191,15 +191,20 @@ final class VisionDialogueOCR {
         if strictRegion { try perform(VNImageRequestHandler(cgImage:cropped(buffer,roi:roi),orientation:.up,options:[:]),requests:[request]) }
         else { try perform(VNImageRequestHandler(cvPixelBuffer:buffer,orientation:.up,options:[:]),requests:[request]) }
         sourceAbsent = (request.results ?? []).isEmpty
-        var lines: [OCRLine] = [], raw: [OCRLine] = []
+        var lines: [OCRLine] = [], raw: [OCRLine] = [], uncertainGeometry: [OCRLine] = []
         var diagnosticLowConfidence = 0
         for observation in request.results ?? [] {
-            guard let candidate = observation.topCandidates(1).first else { continue }
             let b = observation.boundingBox
+            guard let candidate = observation.topCandidates(1).first else {
+                uncertainGeometry.append(OCRLine(text:"",box:project(b,roi:roi),confidence:0)); continue
+            }
             if captureLines || qualityTrace || collectMenuEvidence {
                 raw.append(OCRLine(text:candidate.string,box:project(b,roi:roi),confidence:Double(candidate.confidence)))
             }
-            guard candidate.confidence >= 0.2 else { diagnosticLowConfidence += 1; continue }
+            guard candidate.confidence >= 0.2 else {
+                diagnosticLowConfidence += 1
+                uncertainGeometry.append(OCRLine(text:"",box:project(b,roi:roi),confidence:Double(candidate.confidence))); continue
+            }
             // Preserve the original eligibility and glyph-gap segmentation;
             // debug raw observations are recorded before those transformations.
             lines.append(contentsOf:visualLines(candidate,box:b,roi:roi,knownNames:knownNames))
@@ -213,13 +218,12 @@ final class VisionDialogueOCR {
         SessionReportRecorder.shared.event("ocr.normalized_segmented_selected",token:diagnostic,fields:["observations":String(request.results?.count ?? 0),"segments":String(lines.count),"low_confidence_filtered":String(diagnosticLowConfidence),"selected_characters":String(reading.content.text.count),"confidence":String(reading.confidence),"stage_ms":String((ProcessInfo.processInfo.systemUptime-diagnosticStarted)*1000),"result":reading.content.text.isEmpty ? "empty_or_rejected" : "selected","selected_raw_sample":SessionReportRecorder.safeText(reading.rawText)],every:16)
         confidence = reading.confidence; content = reading.content; separateSpeakerLabel = reading.separateSpeakerLabel
         sourceCoverage = reading.content.sourceCoverage.flatMap { selected in
-            guard let box = DialogueSourceGeometry.coverage(selected,region:roi,cropped:strictRegion) else { return nil }
-            if !strictRegion { return box }
-            // A glyph touching a crop edge may continue outside the manual
-            // selection. Its full source extent is unknown: use the old card.
-            if box.x <= roi.x+1/fw || box.y <= roi.y+1/fh || box.x+box.w >= roi.x+roi.w-1/fw || box.y+box.h >= roi.y+roi.h-1/fh { return nil }
-            // Selection still uses the original ROI for legacy behavior.
-            return SourceBox(x:roundedRegion.x+(box.x-roi.x)/roi.w*roundedRegion.w,y:roundedRegion.y+(box.y-roi.y)/roi.h*roundedRegion.h,w:box.w/roi.w*roundedRegion.w,h:box.h/roi.h*roundedRegion.h)
+            // Weak/unreadable neighbouring observations may be another source
+            // line. They can veto a mask, never expand it or enter translation.
+            guard DialogueObservation.completeCoverage(selected,lines:uncertainGeometry,selected:[]) != nil,
+                  let box = DialogueSourceGeometry.coverage(selected,region:roi,actualRegion:strictRegion ? roundedRegion : nil),
+                  DialogueSourceGeometry.isUnclipped(box,region:strictRegion ? roundedRegion : roi,frameWidth:fw,frameHeight:fh) else { return nil }
+            return box
         }
         return (reading.rawText,reading.box)
     }

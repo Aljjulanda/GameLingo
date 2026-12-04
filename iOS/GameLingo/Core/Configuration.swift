@@ -46,14 +46,23 @@ struct DialogueSourceGeometry: Equatable {
     var frameMilliseconds: Int64
     var valid: Bool { box.isValid && frameAspect.isFinite && (0.5...4).contains(frameAspect) && frameMilliseconds >= 0 }
     var wire: [String:Any] { ["x":box.x,"y":box.y,"w":box.w,"h":box.h,"frame_aspect":frameAspect,"frame_ms":frameMilliseconds] }
-    // Existing selection uses ROI-projected boxes. With VN's full-buffer handler
-    // those observations already describe the processed full image. Undo ONLY
-    // that legacy selection projection for coverage. A genuinely cropped image
-    // already needs the projection, including its pixel-rounded crop region.
-    static func coverage(_ selected: SourceBox, region: SourceBox, cropped: Bool) -> SourceBox? {
-        guard region.isValid else { return nil }
-        let result = cropped ? selected : SourceBox(x:(selected.x-region.x)/region.w,y:(selected.y-region.y)/region.h,w:selected.w/region.w,h:selected.h/region.h)
+    // Real Vision fixtures confirm that this request's ROI observations are
+    // local to that region for BOTH handlers. Selection already projects them
+    // into the complete frame. Only a manually rounded crop needs rebasing.
+    static func coverage(_ selected: SourceBox, region: SourceBox, actualRegion: SourceBox? = nil) -> SourceBox? {
+        guard region.isValid, selected.isValid else { return nil }
+        guard let actualRegion else { return selected }
+        guard actualRegion.isValid else { return nil }
+        let result = SourceBox(x:actualRegion.x+(selected.x-region.x)/region.w*actualRegion.w,y:actualRegion.y+(selected.y-region.y)/region.h*actualRegion.h,w:selected.w/region.w*actualRegion.w,h:selected.h/region.h*actualRegion.h)
         return result.isValid ? result : nil
+    }
+    static func isUnclipped(_ box: SourceBox, region: SourceBox, frameWidth: Double, frameHeight: Double) -> Bool {
+        guard box.isValid, region.isValid, frameWidth.isFinite, frameHeight.isFinite, frameWidth > 0, frameHeight > 0 else { return false }
+        let px = 1/frameWidth, py = 1/frameHeight
+        guard region.contains(box,tolerance:max(px,py)) else { return false }
+        // Internal ROI edges can cut off another word/line. The outer image
+        // edges cannot hide more visible image pixels and remain coverable.
+        return !(region.x > 0 && box.x <= region.x+px || region.y > 0 && box.y <= region.y+py || region.x+region.w < 1 && box.x+box.w >= region.x+region.w-px || region.y+region.h < 1 && box.y+box.h >= region.y+region.h-py)
     }
 }
 

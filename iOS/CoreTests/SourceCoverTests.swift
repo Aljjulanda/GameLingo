@@ -61,14 +61,22 @@ final class SourceCoverTests: XCTestCase {
         XCTAssertFalse(raw.contains("sourceCover")); XCTAssertFalse(raw.contains("source_cover"))
         XCTAssertEqual(store.profile("game-a")?.options.display.number("font_size"),40)
     }
-    func testFullBufferCoordinatesUndoLegacyROIProjectionButCropKeepsIt() throws {
+    func testROIProjectionIsRetainedAndOnlyActualCropPixelsAreRebased() throws {
         let roi = SourceBox(x:0.16,y:0.65,w:0.68,h:0.28)
-        let absolute = SourceBox(x:0.25,y:0.76,w:0.45,h:0.09)
-        let projected = SourceBox(x:roi.x+absolute.x*roi.w,y:roi.y+absolute.y*roi.h,w:absolute.w*roi.w,h:absolute.h*roi.h)
-        let restored = try XCTUnwrap(DialogueSourceGeometry.coverage(projected,region:roi,cropped:false))
-        for (a,b) in zip([restored.x,restored.y,restored.w,restored.h],[absolute.x,absolute.y,absolute.w,absolute.h]) { XCTAssertEqual(a,b,accuracy:1e-9) }
-        XCTAssertEqual(DialogueSourceGeometry.coverage(projected,region:roi,cropped:true),projected)
-        XCTAssertNil(DialogueSourceGeometry.coverage(SourceBox(x:0,y:0,w:1,h:1),region:roi,cropped:false))
+        // A local Vision lower-left box (.2,.3,.4,.1) has top-left y=.6.
+        let projected = SourceBox(x:roi.x+0.2*roi.w,y:roi.y+0.6*roi.h,w:0.4*roi.w,h:0.1*roi.h)
+        XCTAssertEqual(DialogueSourceGeometry.coverage(projected,region:roi),projected)
+        let rounded = SourceBox(x:0.161,y:0.651,w:0.678,h:0.278)
+        let actual = try XCTUnwrap(DialogueSourceGeometry.coverage(projected,region:roi,actualRegion:rounded))
+        for (a,b) in zip([actual.x,actual.y,actual.w,actual.h],[rounded.x+0.2*rounded.w,rounded.y+0.6*rounded.h,0.4*rounded.w,0.1*rounded.h]) { XCTAssertEqual(a,b,accuracy:1e-9) }
+        XCTAssertNil(DialogueSourceGeometry.coverage(projected,region:SourceBox(x:0,y:0,w:0,h:1)))
+    }
+    func testInternalRegionEdgesVetoPartialCoverageButVisibleScreenEdgesRemainValid() {
+        let roi = SourceBox(x:0.1,y:0.6,w:0.8,h:0.3)
+        XCTAssertFalse(DialogueSourceGeometry.isUnclipped(SourceBox(x:0.1,y:0.7,w:0.5,h:0.05),region:roi,frameWidth:1920,frameHeight:1080))
+        XCTAssertFalse(DialogueSourceGeometry.isUnclipped(SourceBox(x:0.2,y:0.7,w:0.7,h:0.05),region:roi,frameWidth:1920,frameHeight:1080))
+        XCTAssertTrue(DialogueSourceGeometry.isUnclipped(SourceBox(x:0.2,y:0.7,w:0.5,h:0.05),region:roi,frameWidth:1920,frameHeight:1080))
+        XCTAssertTrue(DialogueSourceGeometry.isUnclipped(SourceBox(x:0,y:0.9,w:1,h:0.1),region:SourceBox(x:0,y:0,w:1,h:1),frameWidth:1920,frameHeight:1080))
     }
     func testCoverageIncludesDetachedSpeakerAndEverySelectedWrappedLine() throws {
         let label = OCRLine(text:"JOHN",box:SourceBox(x:0.3,y:0.72,w:0.08,h:0.025))
@@ -85,6 +93,8 @@ final class SourceCoverTests: XCTestCase {
         let a = OCRLine(text:"We must leave now.",box:SourceBox(x:0.3,y:0.75,w:0.4,h:0.03))
         let b = OCRLine(text:"before they return.",box:SourceBox(x:0.3,y:0.79,w:0.4,h:0.03))
         XCTAssertNil(DialogueObservation.completeCoverage(a.box,lines:[a,b],selected:[a]))
+        var weak = b; weak.confidence = 0.1
+        XCTAssertNil(DialogueObservation.completeCoverage(a.box,lines:[a,weak],selected:[a]),"A weak neighbouring line vetoes a mask without entering translation")
         let hud = OCRLine(text:"HP 100",box:SourceBox(x:0.4,y:0.782,w:0.1,h:0.008))
         XCTAssertNil(DialogueObservation.completeCoverage(StructuredDialogue.union([a,b]),lines:[a,b,hud],selected:[a,b]))
         let outside = OCRLine(text:"Inventory",box:SourceBox(x:0.02,y:0.2,w:0.1,h:0.04))

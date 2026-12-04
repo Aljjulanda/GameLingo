@@ -181,7 +181,7 @@ enum DialogueObservation {
     /// or translate neighbouring UI just to obtain a larger mask.
     static func completeCoverage(_ bounds: SourceBox?, lines: [OCRLine], selected: [OCRLine]) -> SourceBox? {
         guard let bounds, bounds.isValid else { return nil }
-        for line in lines where line.box.isValid && line.confidence >= 0.2 && !selected.contains(line) {
+        for line in lines where line.box.isValid && !selected.contains(line) {
             let b = line.box
             let overlap = min(bounds.x+bounds.w,b.x+b.w)-max(bounds.x,b.x)
             let gap = max(b.y-bounds.y-bounds.h,bounds.y-b.y-b.h,0)

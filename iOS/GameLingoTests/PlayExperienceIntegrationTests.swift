@@ -34,16 +34,20 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         let pixels = try frame([("We must not leave John behind.",CGPoint(x:230,y:520),.white)])
         let roi = SourceBox(x:0.0803,y:0.6503,w:0.8703,h:0.2503)
         let request = VNRecognizeTextRequest();request.recognitionLanguages = ["en-US"];request.recognitionLevel = .accurate;request.usesLanguageCorrection = true;request.usesCPUOnly = true
-        request.regionOfInterest = CGRect(x:roi.x,y:1-roi.y-roi.h,width:roi.w,height:roi.h)
+        // Independent full-frame reference, not the very ROI whose coordinate
+        // convention is under test. The known glyphs are near (230,520).
+        request.regionOfInterest = CGRect(x:0,y:0,width:1,height:1)
         try VNImageRequestHandler(cvPixelBuffer:pixels,orientation:.up,options:[:]).perform([request])
         let observation = try XCTUnwrap(request.results?.first)
         let raw = observation.boundingBox
         let expected = SourceBox(x:raw.minX,y:1-raw.maxY,w:raw.width,h:raw.height)
+        XCTAssertEqual(expected.x,230/1280.0,accuracy:0.012)
+        XCTAssertEqual(expected.y,520/720.0,accuracy:0.025)
         for manual in [false,true] {
             let ocr = VisionDialogueOCR(softwareImageContext:true);ocr.strictRegion = manual;ocr.setBackground(true)
             _ = try ocr.recognize(pixels,roi:roi);_ = try ocr.recognize(pixels,roi:roi)
             let actual = try XCTUnwrap(ocr.sourceCoverage,"\(manual ? "manual crop" : "full buffer ROI") must have selected coverage")
-            for (a,b) in zip([actual.x,actual.y,actual.w,actual.h],[expected.x,expected.y,expected.w,expected.h]) { XCTAssertEqual(a,b,accuracy:0.012) }
+            for (a,b) in zip([actual.x,actual.y,actual.w,actual.h],[expected.x,expected.y,expected.w,expected.h]) { XCTAssertEqual(a,b,accuracy:0.012,"\(manual ? "manual crop" : "full-buffer ROI") must match the independent full frame") }
         }
     }
     /// Investigation only; not included in the release acceptance selection.

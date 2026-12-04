@@ -35,6 +35,37 @@ class DialogueCoverTest {
         check(root.mkdirs() || root.isDirectory)
         File(root,"dialogue-cover-$name.png").outputStream().use {assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
     }
+    @Test fun actualSpeakerAndWrappedEnglishGlyphsAndShadowAreHiddenByShorterArabic() {
+        val before=Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888)
+        val c=Canvas(before);c.drawColor(Color.rgb(42,54,64))
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {color=Color.YELLOW;textSize=32f;typeface=Typeface.DEFAULT_BOLD;setShadowLayer(4f,3f,3f,Color.BLACK)}
+        val block=RectF()
+        listOf("Alex:","We should leave before the guards return.","Keep close. There is another way through the gate.").forEachIndexed {i,line->
+            val baseline=760f+42*i;val glyph=Rect();paint.getTextBounds(line,0,line.length,glyph)
+            val bounds=RectF(520f+glyph.left,baseline+glyph.top,520f+glyph.right,baseline+glyph.bottom)
+            if(i==0)block.set(bounds) else block.union(bounds)
+            paint.style=Paint.Style.STROKE;paint.strokeWidth=3f;c.drawText(line,520f,baseline,paint)
+            paint.style=Paint.Style.FILL;c.drawText(line,520f,baseline,paint)
+        }
+        paint.clearShadowLayer();paint.color=Color.WHITE;paint.textSize=30f;c.drawText("HP 100",80f,80f,paint)
+        val g=DialogueGeometry(SourceBox(block.left/1920.0,block.top/1080.0,block.width()/1920.0,block.height()/1080.0),16.0/9,100)
+        val p=DialogueCover.plan("انتظر هنا.",g,settings(),1920,1080)!!
+        assertTrue(p.mask.contains(block))
+        save(before,"actual-source-speaker-three-lines")
+        val after=requireNotNull(before.copy(Bitmap.Config.ARGB_8888,true))
+        DialogueCover.draw(Canvas(after),p,settings(),1f)
+        val inspected=RectF(block).apply {inset(-8f,-8f)}
+        var sourceYellow=0;var remainingYellow=0
+        for(y in inspected.top.toInt()..inspected.bottom.toInt())for(x in inspected.left.toInt()..inspected.right.toInt()) {
+            fun yellow(pixel:Int)=Color.red(pixel)>150 && Color.green(pixel)>150 && Color.blue(pixel)<100
+            if(yellow(before.getPixel(x,y)))sourceYellow++
+            if(yellow(after.getPixel(x,y)))remainingYellow++
+        }
+        assertTrue(sourceYellow>100);assertEquals(0,remainingYellow)
+        assertEquals(before.getPixel(95,70),after.getPixel(95,70))
+        save(after,"actual-source-covered-short-arabic")
+        before.recycle();after.recycle()
+    }
     @Test fun shorterArabicCannotShrinkMaskAndOpacityReallyHidesSource() {
         val s=settings();val g=DialogueGeometry.parse(geometry())!!
         val short=DialogueCover.plan("انتظر.",g,s,1920,1080)!!
