@@ -53,7 +53,9 @@
     "GameLingoTests/PlayExperienceIntegrationTests/testUnregisteredMenuUsesFreshVisionFramesAndReturnsToDialogue",
     "GameLingoTests/PlayExperienceIntegrationTests/testExactMenuFrameProofRejectsChangedPixelsAndFormats",
     "GameLingoTests/PlayExperienceIntegrationTests/testMenuSuggestionRequiresCurrentOptInSessionWithoutRenderingOrInference",
-    "GameLingoTests/PlayExperienceIntegrationTests/testMenuSuggestionUsesExistingVisionObservationsWithoutRecording"
+    "GameLingoTests/PlayExperienceIntegrationTests/testMenuSuggestionUsesExistingVisionObservationsWithoutRecording",
+    "GameLingoTests/PlayExperienceIntegrationTests/testFreshDialogueAcrossBackgroundComputeTransitionForModelAndPack",
+    "GameLingoTests/PlayExperienceIntegrationTests/testSourceCoverPreviewLeavesSpaceBetweenIndependentUnits"
   ],
   "allowed_skips": [
     "GameLingoTests/NamesIntegrationTests/testNamesFileProtectionWhenRuntimeReportsIt",
@@ -64,7 +66,8 @@
     "GameLingoTests/PlayExperienceIntegrationTests/testCurrentMenuOCRKeepsDynamicValuesAndMeasuresDecodedGlyphColor",
     "GameLingoTests/PlayExperienceIntegrationTests/testManualCropReadsWholeSelectedTextAndExcludesOutsideRegion",
     "GameLingoTests/PlayExperienceIntegrationTests/testUnregisteredMenuUsesFreshVisionFramesAndReturnsToDialogue",
-    "GameLingoTests/PlayExperienceIntegrationTests/testMenuSuggestionUsesExistingVisionObservationsWithoutRecording"
+    "GameLingoTests/PlayExperienceIntegrationTests/testMenuSuggestionUsesExistingVisionObservationsWithoutRecording",
+    "GameLingoTests/PlayExperienceIntegrationTests/testFreshDialogueAcrossBackgroundComputeTransitionForModelAndPack"
   ],
   "deferred": [
     "GameLingoTests/AppleIntegrationTests/testVisionStructuredSpeakerAboveAndOnBothSides",

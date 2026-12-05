@@ -4,6 +4,14 @@ import Vision
 import ImageIO
 import CoreImage
 
+/// The lifecycle thread only changes this flag, never a VNRequest or CIContext.
+final class BackgroundComputePolicy {
+    private let lock = NSLock()
+    private var value = false
+    var background: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    func set(_ background: Bool) { lock.lock(); value = background; lock.unlock() }
+}
+
 final class VisionDialogueOCR {
 #if targetEnvironment(simulator)
     // The simulator shares its Vision/Metal service across independent OCR
@@ -33,18 +41,22 @@ final class VisionDialogueOCR {
     private var imageContext: CIContext
     private var background = false
     private let softwareImageContext: Bool
-    init(softwareImageContext: Bool = false) {
+    private let backgroundPolicy: BackgroundComputePolicy
+    init(softwareImageContext: Bool = false, backgroundPolicy: BackgroundComputePolicy = BackgroundComputePolicy()) {
+        self.backgroundPolicy = backgroundPolicy
         self.softwareImageContext = softwareImageContext
 #if targetEnvironment(simulator)
         imageContext = CIContext(options:[.cacheIntermediates:false,.useSoftwareRenderer:true])
         request.usesCPUOnly = true
 #else
         imageContext = CIContext(options:[.cacheIntermediates:false,.useSoftwareRenderer:softwareImageContext])
+        request.usesCPUOnly = softwareImageContext
 #endif
     }
     /// Owner-queue cleanup only; recognition options/regions remain unchanged.
     func releaseImageCaches() { imageContext.clearCaches() }
     private func cropped(_ buffer: CVPixelBuffer, roi: SourceBox) throws -> CGImage {
+        applyRequestedBackground()
         let width = Double(CVPixelBufferGetWidth(buffer)), height = Double(CVPixelBufferGetHeight(buffer))
         // Round inward: no pixel outside a manual selection reaches Vision.
         let left = ceil(roi.x*width), right = floor((roi.x+roi.w)*width)
@@ -60,6 +72,7 @@ final class VisionDialogueOCR {
     /// Automatic discovery uses the existing full pixel buffer, without an
     /// intermediate RGB image, copy, mask or reduced OCR region.
     func fullFrameMenuLines(_ buffer: CVPixelBuffer) throws -> [OCRLine] {
+        applyRequestedBackground()
         let full = SourceBox(x:0,y:0,w:1,h:1)
         #if targetEnvironment(simulator)
         // Preserve the tested simulator workaround for its shared Metal service.
@@ -117,6 +130,12 @@ final class VisionDialogueOCR {
     private(set) var separateSpeakerLabel = false
     private(set) var content = DialogueContent(text:"",speaker:nil)
     private(set) var sourceCoverage: SourceBox?
+    private(set) var sourceParts: [DialogueSourcePart] = []
+    /// Safe from the lifecycle thread even while the OCR owner is busy.
+    func requestBackground(_ value: Bool) { backgroundPolicy.set(value) }
+    private func applyRequestedBackground() {
+        applyBackground(backgroundPolicy.background)
+    }
     private(set) var punctuationTrace = ""
     private func project(_ b: CGRect, roi: SourceBox) -> SourceBox {
         SourceBox(x:roi.x+Double(b.minX)*roi.w,y:roi.y+Double(1-b.maxY)*roi.h,w:Double(b.width)*roi.w,h:Double(b.height)*roi.h)
@@ -148,13 +167,15 @@ final class VisionDialogueOCR {
         }
         return [original]
     }
-    func setBackground(_ background: Bool) {
+    func setBackground(_ background: Bool) { requestBackground(background) }
+    private func applyBackground(_ background: Bool) {
         guard self.background != background else { return }
         self.background = background
+        SessionReportRecorder.shared.event("ocr.compute_policy",token:SessionReportRecorder.shared.token,fields:["background":String(background),"cpu_only":String(background || softwareImageContext)])
 #if targetEnvironment(simulator)
         request.usesCPUOnly = true
 #else
-        request.usesCPUOnly = background
+        request.usesCPUOnly = background || softwareImageContext
         // CPU Vision alone is insufficient when a manual ROI/menu mask still
         // asks Core Image to create a GPU image after the screen locks.
         imageContext.clearCaches()
@@ -162,6 +183,7 @@ final class VisionDialogueOCR {
 #endif
     }
     func document(_ buffer: CVPixelBuffer) throws -> [String] {
+        applyRequestedBackground()
         let document = VNRecognizeTextRequest()
         document.recognitionLanguages = ["en-US"]; document.recognitionLevel = .accurate
         document.usesLanguageCorrection = true; document.minimumTextHeight = 0.008
@@ -176,6 +198,7 @@ final class VisionDialogueOCR {
         return DocumentText.paragraphs(lines)
     }
     func recognize(_ buffer: CVPixelBuffer, roi: SourceBox, knownNames: String = "", dictionaryNames: String? = nil, diagnosticSession: String? = nil) throws -> (String,SourceBox) {
+        applyRequestedBackground()
         let diagnostic = diagnosticSession
         let diagnosticStarted = ProcessInfo.processInfo.systemUptime
         guard roi.isValid else { throw LingoError.invalid("منطقة الحوار غير صالحة") }
@@ -225,6 +248,10 @@ final class VisionDialogueOCR {
                   DialogueSourceGeometry.isUnclipped(box,region:strictRegion ? roundedRegion : roi,frameWidth:fw,frameHeight:fh) else { return nil }
             return box
         }
+        sourceParts = sourceCoverage == nil ? [] : reading.content.sourceParts.compactMap { part in
+            DialogueSourceGeometry.coverage(part.box,region:roi,actualRegion:strictRegion ? roundedRegion : nil).map { DialogueSourcePart(box:$0,speaker:part.speaker) }
+        }
+        if sourceParts.count != reading.content.sourceParts.count { sourceCoverage = nil; sourceParts = [] }
         return (reading.rawText,reading.box)
     }
     func select(_ lines: [OCRLine], roi: SourceBox) -> [OCRLine] { selector.select(lines,roi:roi) }

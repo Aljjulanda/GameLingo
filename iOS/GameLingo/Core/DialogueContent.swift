@@ -2,6 +2,7 @@ import Foundation
 
 struct DialogueContent {
     var sourceCoverage: SourceBox? = nil
+    var sourceParts: [DialogueSourcePart] = []
     let text: String
     let speaker: String?
     var uncertainSpeaker = false

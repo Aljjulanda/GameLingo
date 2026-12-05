@@ -418,7 +418,7 @@ final class TVHub {
         authenticated = true
         lastPong = ProcessInfo.processInfo.systemUptime
         let capabilities = TVCapabilities(features:message["features"] as? [String] ?? [],revision:message["capability_revision"] as? Int)
-        coverSupported = ["dialogue_cover_v1","stable_cue_v1","source_lifetime_v1"].allSatisfy { capabilities.features.contains($0) }
+        coverSupported = ["dialogue_cover_parts_v2","stable_cue_v1","source_lifetime_v1"].allSatisfy { capabilities.features.contains($0) }
         diagnosticSupported = capabilities.features.contains("diagnostics_v1")
         diagnosticBegan = false; diagnosticPending = nil
         // Cursor survives transport reconnect; a new receiver process explicitly resets it.

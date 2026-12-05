@@ -14,6 +14,7 @@ enum StructuredDialogue {
         let confidence: Double
         var coverageBox: SourceBox? = nil
         var coverageLines: [OCRLine]? = nil
+        var speakerBox: SourceBox? = nil
     }
     static func union(_ lines: [OCRLine]) -> SourceBox {
         if lines.count == 1 { return lines[0].box }
@@ -106,7 +107,7 @@ enum StructuredDialogue {
                 content = DialogueContent.parse(label.text+"\n"+body.map(\.text).joined(separator:" "),knownNames:knownNames,separateLabel:true,confidence:min(label.confidence,body.map(\.confidence).min() ?? 0),quality:quality)
             } else { content = DialogueContent(text:DialogueText.normalized(body.map(\.text).joined(separator:" ")),speaker:DialogueContent.speakerLabel(label.text),labelForm:.separate) }
             content.speakerConfidence = label.confidence
-            return Reading(content:content,box:union(body),confidence:body.map(\.confidence).min() ?? 0,coverageBox:union(body+[label]),coverageLines:body+[label])
+            return Reading(content:content,box:union(body),confidence:body.map(\.confidence).min() ?? 0,coverageBox:union(body+[label]),coverageLines:body+[label],speakerBox:label.box)
         }
         return nil
     }
@@ -208,6 +209,9 @@ enum DialogueObservation {
         if let reading = StructuredDialogue.resolve(lines,roi:roi,knownNames:knownNames,quality:quality) {
             var content = reading.content
             content.sourceCoverage = completeCoverage(reading.coverageBox ?? reading.box,lines:coverageEvidence,selected:reading.coverageLines ?? [])
+            if content.sourceCoverage != nil {
+                content.sourceParts = (reading.coverageLines ?? []).map { DialogueSourcePart(box:$0.box,speaker:$0.box == reading.speakerBox) }
+            }
             return PostOCRReading(content:content,rawText:reading.content.text,box:reading.box,confidence:reading.confidence,separateSpeakerLabel:reading.content.speaker != nil)
         }
         let selected = selector.select(lines,roi:roi,quality:quality)
@@ -218,6 +222,7 @@ enum DialogueObservation {
         let text = String(selected.map(\.text).joined(separator:"\n").prefix(1800))
         var content = DialogueContent.parse(text,knownNames:knownNames,separateLabel:separate,confidence:confidence,quality:quality)
         content.sourceCoverage = completeCoverage(StructuredDialogue.union(selected),lines:coverageEvidence,selected:selected)
+        if content.sourceCoverage != nil { content.sourceParts = ordered.map { DialogueSourcePart(box:$0.box,speaker:content.labelForm == .separate && $0 == ordered.first) } }
         let x = selected.map(\.box.x).min()!, y = selected.map(\.box.y).min()!
         let right = selected.map { $0.box.x+$0.box.w }.max()!, bottom = selected.map { $0.box.y+$0.box.h }.max()!
         return PostOCRReading(content:content,rawText:text,box:SourceBox(x:x,y:y,w:right-x,h:bottom-y),confidence:confidence,separateSpeakerLabel:separate)

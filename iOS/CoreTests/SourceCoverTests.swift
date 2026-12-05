@@ -87,6 +87,8 @@ final class SourceCoverTests: XCTestCase {
         XCTAssertEqual(reading.content.speaker,"JOHN")
         let coverage = try XCTUnwrap(reading.content.sourceCoverage)
         for line in [label,a,b] { XCTAssertTrue(coverage.contains(line.box)) }
+        XCTAssertEqual(reading.content.sourceParts.map(\.box),[a.box,b.box,label.box])
+        XCTAssertEqual(reading.content.sourceParts.filter(\.speaker).map(\.box),[label.box])
         XCTAssertGreaterThan(reading.box.y,coverage.y,"Legacy body anchor remains independent of the source mask")
     }
     func testIncompleteBlockAndInterveningUICannotAuthorizeMask() {
@@ -123,5 +125,37 @@ final class SourceCoverTests: XCTestCase {
         XCTAssertNotNil(TVProtocol.coverCompatible(raw,enabled:true,supported:true)["source_geometry"])
         XCTAssertFalse(TVCapabilities(features:TVCapabilities.supported,revision:99).features.contains("dialogue_cover_v1"))
         XCTAssertFalse(TVCapabilities(features:["stable_cue_v1"],revision:1).features.contains("dialogue_cover_v1"))
+    }
+    func testMultipartWireIsBoundedAndRequiresItsOwnReceiverCapability() throws {
+        let parts = [DialogueSourcePart(box:SourceBox(x:0.3,y:0.7,w:0.1,h:0.03),speaker:true),DialogueSourcePart(box:SourceBox(x:0.3,y:0.77,w:0.4,h:0.03))]
+        var g = DialogueSourceGeometry(box:SourceBox(x:0.3,y:0.7,w:0.4,h:0.1),frameAspect:16/9,frameMilliseconds:10,parts:parts)
+        XCTAssertTrue(g.valid)
+        let wire = try XCTUnwrap(g.wire["parts"] as? [[String:Any]])
+        XCTAssertEqual(wire.count,2);XCTAssertEqual(wire[0]["role"] as? String,"speaker")
+        XCTAssertEqual(wire[1]["role"] as? String,"body")
+        XCTAssertFalse(TVCapabilities(features:["dialogue_cover_v1"],revision:1).features.contains("dialogue_cover_parts_v2"))
+        XCTAssertTrue(TVCapabilities(features:["dialogue_cover_parts_v2"],revision:1).features.contains("dialogue_cover_parts_v2"))
+        XCTAssertFalse(TVCapabilities(features:TVCapabilities.supported,revision:99).features.contains("dialogue_cover_parts_v2"))
+        g.parts = Array(repeating:parts[1],count:9);XCTAssertFalse(g.valid)
+        g.parts = [DialogueSourcePart(box:SourceBox(x:0.01,y:0.1,w:0.1,h:0.1))];XCTAssertFalse(g.valid)
+    }
+    func testMaximumMultipartSubtitleStaysWithinWireBudget() throws {
+        let parts = (0..<8).map { DialogueSourcePart(box:SourceBox(x:0.2,y:0.5+Double($0)*0.04,w:0.6,h:0.03)) }
+        let g = DialogueSourceGeometry(box:SourceBox(x:0.2,y:0.5,w:0.6,h:0.31),frameAspect:16/9,frameMilliseconds:100,parts:parts)
+        XCTAssertTrue(g.valid)
+        var job = DialogueJob(id:"bounded",text:String(repeating:"a",count:1800),generation:1,correction:false,box:g.box,frameMilliseconds:100)
+        job.sourceGeometry = g
+        let message = TVProtocol.subtitle(job,arabic:String(repeating:"ع",count:2400),now:200)
+        XCTAssertLessThanOrEqual(try TVProtocol.encode(message).count,TVProtocol.maximumBytes)
+    }
+    func testAbsenceIncludesFadeWithZeroAndShortDeadlines() {
+        XCTAssertEqual(SourceCoverTiming.alpha(elapsed:0,absence:0,fade:200),0)
+        XCTAssertEqual(SourceCoverTiming.alpha(elapsed:550,absence:750,fade:200),1)
+        XCTAssertEqual(SourceCoverTiming.alpha(elapsed:650,absence:750,fade:200),0.5)
+        XCTAssertEqual(SourceCoverTiming.alpha(elapsed:750,absence:750,fade:200),0)
+        XCTAssertEqual(SourceCoverTiming.alpha(elapsed:0,absence:100,fade:200),0.5)
+        XCTAssertEqual(SourceCoverTiming.alpha(elapsed:50,absence:100,fade:200),0.25)
+        XCTAssertEqual(SourceCoverTiming.alpha(elapsed:99,absence:100,fade:0),1)
+        XCTAssertEqual(SourceCoverTiming.alpha(elapsed:100,absence:100,fade:0),0)
     }
 }

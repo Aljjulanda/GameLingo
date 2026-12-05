@@ -146,6 +146,7 @@ final class FramePipeline {
     private var mode = PerformanceMode.balanced
     private var thermal = 0, lowPower = false
     private var timer: DispatchSourceTimer?
+    private let computePolicy = BackgroundComputePolicy()
     private var ocr: VisionDialogueOCR
     private let softwareImageContext: Bool
     private var signature = FrameSignature()
@@ -285,7 +286,8 @@ final class FramePipeline {
     private var lastContextPrune = 0.0
     init(translator: OfflineTranslator, softwareImageContext: Bool = false, deliveryFence: DeliveryFence = DeliveryFence(), publish: @escaping ([String:Any]) -> Void) {
         self.deliveryFence = deliveryFence; self.translator = translator; self.publish = publish; self.softwareImageContext = softwareImageContext
-        self.ocr = VisionDialogueOCR(softwareImageContext:softwareImageContext)
+        self.ocr = VisionDialogueOCR(softwareImageContext:softwareImageContext,backgroundPolicy:computePolicy)
+        _ = spatial // Initialize on the owner before lifecycle callbacks can request CPU work.
     }
 
     /// Decode callback retains one buffer; it never allocates one OCR task per received frame.
@@ -317,7 +319,9 @@ final class FramePipeline {
         queue.async { [self] in self.mode = mode; self.thermal = thermal; self.lowPower = lowPower }
     }
     func setBackground(_ value: Bool) {
-        queue.async { [self] in isBackground = value; ocr.setBackground(value); spatial.setBackground(value) }
+        computePolicy.set(value)
+        spatial.setBackground(value)
+        queue.async { [self] in isBackground = value }
     }
     func configureAdvanced(_ value: AdvancedSettings) {
         queue.async { [self] in
@@ -376,7 +380,7 @@ final class FramePipeline {
 #if GAMELINGO_TYPEWRITER_RESEARCH
         heldPublication = nil; typewriter = TypewriterPublication(); typewriterScope = nil
 #endif
-        timer?.cancel(); timer = nil; deliveryFence.invalidate(); sourceStability.reset(); runID = UUID(); pending = nil; pendingCapture = []; pendingSegments = []; ocr = VisionDialogueOCR(softwareImageContext:softwareImageContext); ocr.setBackground(isBackground); ocr.qualityTrace = quality[.punctuationTrace]; ocr.captureLines = capture.active; signature = FrameSignature()
+        timer?.cancel(); timer = nil; deliveryFence.invalidate(); sourceStability.reset(); runID = UUID(); pending = nil; pendingCapture = []; pendingSegments = []; ocr = VisionDialogueOCR(softwareImageContext:softwareImageContext,backgroundPolicy:computePolicy); ocr.qualityTrace = quality[.punctuationTrace]; ocr.captureLines = capture.active; signature = FrameSignature()
         ocr.quality = quality
         ocr.strictRegion = manualRegion
         ocr.collectMenuEvidence = menuOptions.suggestMenus == true
@@ -425,7 +429,7 @@ final class FramePipeline {
         sourceStalled = false
         lastSample = now; metrics.frames &+= 1; metrics.dropped = dropped
         metrics.lastFrameAt = received
-        if !isBackground && (previewEnabled || previewRequested) {
+        if !computePolicy.background && (previewEnabled || previewRequested) {
             previewRequested = false
             let lines = setupRequested ? (try? ocr.menuLines(buffer,roi:setupRegion)) ?? [] : []
             setupRequested = false
@@ -557,6 +561,8 @@ final class FramePipeline {
                 publish(TVProtocol.envelope("subtitle_source_gone",fields:["id":visibleCue ?? id,"source_generation":Int(tracker.generation)])); visibleCue = nil; lastTextChange = now
             case .dialogue(var job,_):
                 sourceObservedAt = sourceStability.firstObservedAt
+                job.receivedUptime = received; job.observedUptime = sourceObservedAt
+                job.selectedUptime = ProcessInfo.processInfo.systemUptime
                 SessionReportRecorder.shared.event("dialogue.job_selected",token:diagnostic,fields:["id":job.id,"generation":String(job.generation),"frame_id":String(job.frameMilliseconds),"received_uptime":String(received),"correction":String(job.correction)])
                 job.speakerConfidence = content.speakerConfidence
                 job.engineText = content.engineText; job.cue = content.cue
@@ -576,7 +582,7 @@ final class FramePipeline {
             }
             if !content.text.isEmpty, let current = tracker.current {
                 geometryCue = current.id
-                latestSourceGeometry = ocr.sourceCoverage.map { DialogueSourceGeometry(box:$0,frameAspect:Double(CVPixelBufferGetWidth(buffer))/Double(CVPixelBufferGetHeight(buffer)),frameMilliseconds:stamp) }
+                latestSourceGeometry = ocr.sourceParts.isEmpty ? nil : ocr.sourceCoverage.map { DialogueSourceGeometry(box:$0,frameAspect:Double(CVPixelBufferGetWidth(buffer))/Double(CVPixelBufferGetHeight(buffer)),frameMilliseconds:stamp,parts:ocr.sourceParts) }
                 var presence: [String:Any] = ["id":current.id,"source_generation":Int(current.generation),"lease_ms":1800,"source_frame_ms":stamp]
                 presence["source_geometry"] = (latestSourceGeometry.flatMap { $0.valid ? $0.wire : nil } as Any?) ?? NSNull()
                 // Retire only the old occluder while the replacement translation
@@ -811,7 +817,7 @@ final class FramePipeline {
         pending = nil; translating = true
         let diagnostic = diagnosticToken
         let diagnosticStarted = ProcessInfo.processInfo.systemUptime
-        SessionReportRecorder.shared.event("dialogue.submit",token:diagnostic,fields:["id":job.id,"frame_id":String(job.frameMilliseconds),"generation":String(job.generation)])
+        SessionReportRecorder.shared.event("dialogue.submit",token:diagnostic,fields:["id":job.id,"frame_id":String(job.frameMilliseconds),"generation":String(job.generation),"pending_ms":String(max(0,diagnosticStarted-(job.selectedUptime ?? diagnosticStarted))*1000),"observed_to_submit_ms":String(max(0,diagnosticStarted-(job.observedUptime ?? diagnosticStarted))*1000)])
         let epoch = runID
         let contextKey = outputContextKey
         if translationsContextKey != contextKey { translations = BoundedLRU(capacity:8); translationsContextKey = contextKey }
@@ -844,7 +850,7 @@ final class FramePipeline {
                 self.translating = false
                 let callbackDelay = (ProcessInfo.processInfo.systemUptime-callbackAt)*1000
                 SessionReportRecorder.shared.event("dialogue.callback",token:diagnostic,fields:["id":job.id,"service_ms":String(latency),"callback_queue_ms":String(callbackDelay),"submit_to_callback_ms":String((callbackAt-diagnosticStarted)*1000)])
-                if !(self.isActive() && epoch == self.runID && self.frameAge < 1.6 && self.tracker.accepts(job,strict:true)) { SessionReportRecorder.shared.event("dialogue.stale_callback",token:diagnostic,fields:["id":job.id]) }
+                if !(self.isActive() && epoch == self.runID && self.frameAge < 1.6 && self.tracker.accepts(job,strict:true)) { SessionReportRecorder.shared.event("dialogue.stale_callback",token:diagnostic,fields:["id":job.id,"active":String(self.isActive()),"same_run":String(epoch == self.runID),"frame_age_s":String(self.frameAge),"same_source":String(self.tracker.accepts(job,strict:true)),"background":String(self.isBackground)]) }
                 if self.isActive() && epoch == self.runID && self.frameAge < 1.6 && self.tracker.accepts(job,strict:true) {
                     if correctionScope != self.correctionSnapshot.scopeKey { SessionReportRecorder.shared.event("dialogue.scope_stale",token:diagnostic,fields:["id":job.id]); self.submit(); return }
                     // An explicit edit/scope/flag change affects only an unpublished
@@ -883,10 +889,10 @@ final class FramePipeline {
                             self.memory.observe(job,now:ProcessInfo.processInfo.systemUptime)
                             var subtitle = TVProtocol.subtitle(delivered,arabic:text,now:TVHub.now(),sourceGeneration:displayGeneration)
                             subtitle["stable_cue"] = true
-                            subtitle["observed_uptime"] = self.sourceObservedAt
+                            subtitle["observed_uptime"] = job.observedUptime ?? self.sourceObservedAt
                             if let previous = self.visibleCue, previous != delivered.id { subtitle["replaces_id"] = previous }
                             self.visibleCue = delivered.id
-                            SessionReportRecorder.shared.event("dialogue.first_offer",token:diagnostic,fields:["id":delivered.id,"revision":String(displayGeneration),"observed_to_offer_ms":String((ProcessInfo.processInfo.systemUptime-self.sourceObservedAt)*1000)])
+                            SessionReportRecorder.shared.event("dialogue.first_offer",token:diagnostic,fields:["id":delivered.id,"revision":String(displayGeneration),"observed_to_offer_ms":String((ProcessInfo.processInfo.systemUptime-(job.observedUptime ?? self.sourceObservedAt))*1000),"selected_frame_to_offer_ms":String((ProcessInfo.processInfo.systemUptime-(job.receivedUptime ?? diagnosticStarted))*1000)])
                             var message = TVProtocol.qualityFields(subtitle,settings:self.quality,origin:decision.origin,basis:decision.basis)
                             if self.quality[.stageCues], let cue = job.cue {
                                 message["cue"] = cueOnly && (decision.origin == .userCorrection || decision.basis == .userCorrection) ? text : cue

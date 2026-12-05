@@ -207,11 +207,15 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
         val coverStyle=style.optJSONObject("source_cover")
         if(coverStyle?.optBoolean("enabled")==true) {
             val latest=renderEntries.lastOrNull()
-            val geometry=if(previewActive) DialogueGeometry(SourceBox(.25,.73,.50,.13),16.0/9,0) else latest?.let {coverGeometry[it.id]}
+            val geometry=if(previewActive) DialogueGeometry(SourceBox(.25,.65,.55,.183),16.0/9,0,listOf(DialoguePart(SourceBox(.25,.65,.08,.03),true),DialoguePart(SourceBox(.25,.72,.50,.033)),DialoguePart(SourceBox(.25,.80,.55,.033)))) else latest?.let {coverGeometry[it.id]}
             val text=if(previewActive) SpeakerText.inline("هذه ترجمة عربية أطول قليلًا لاختبار تغطية جميع أسطر الحوار الأصلي دون قص الكلمات.","Alex",b("show_speakers",false),color("speaker_color","#A6C7D8")) else texts.last()
             if(previewActive && geometry!=null) drawCoverPreviewSource(canvas,geometry)
-            val key=listOf(text.toString(),geometry?.box,geometry?.aspect,coverStyle.toString(),width,height).toString()
-            if(key!=coverPlanKey) { coverPlan=geometry?.let {DialogueCover.plan(text,it,coverStyle,width,height)};coverPlanKey=key }
+            val detached=geometry?.parts?.any {it.speaker}==true
+            val quality=latest?.let {decorations[it.id]} ?: SubtitleQuality()
+            val coverText=if(previewActive) "هذه ترجمة عربية أطول قليلًا لاختبار تغطية جميع أسطر الحوار الأصلي دون قص الكلمات." else if(detached && latest!=null) QualitySubtitleText.inline(latest.text,"",false,color("speaker_color","#A6C7D8"),Color.rgb(160,172,180),quality.copy(arabicName="")) else text
+            val coverSpeaker=if(previewActive && b("show_speakers",false)) "Alex" else if(detached && latest!=null && b("show_speakers",true)) QualitySubtitleText.inline("",latest.speaker,true,color("speaker_color","#A6C7D8"),Color.rgb(160,172,180),SubtitleQuality(arabicName=quality.arabicName)) else ""
+            val key=listOf(coverText.toString(),coverSpeaker.toString(),geometry?.box,geometry?.parts,geometry?.aspect,color("speaker_color","#A6C7D8"),coverStyle.toString(),width,height).toString()
+            if(key!=coverPlanKey) { coverPlan=geometry?.let {DialogueCover.plan(coverText,it,coverStyle,width,height,coverSpeaker)};coverPlanKey=key }
             val plan=coverPlan
             if(plan!=null) {
                 val alpha=if(previewActive || latest==null)1f else state.alpha(latest,now,coverStyle.optLong("fade_ms",200).coerceIn(0,1000))
@@ -307,8 +311,8 @@ class SubtitleCanvas(context: Context, private val report: (String)->Unit) : Vie
         val vw=minOf(width.toDouble(),height*g.aspect).toFloat();val vh=(vw/g.aspect).toFloat()
         val ox=(width-vw)/2;val oy=(height-vh)/2
         val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply {color=Color.YELLOW;textSize=36*vh/1080;setShadowLayer(3f,3f,3f,Color.BLACK)}
-        val lines=listOf("Alex: We should leave before the guards return.","Keep close. There is another way through the gate.")
-        lines.forEachIndexed {i,line->canvas.drawText(line,ox+(g.box.x*vw).toFloat(),oy+(g.box.y*vh).toFloat()+paint.textSize*(i+1)*1.2f,paint)}
+        val lines=listOf("Alex","We should leave before the guards return.","Keep close. There is another way through the gate.")
+        g.parts.zip(lines).forEach { (part,line)->canvas.drawText(line,ox+(part.box.x*vw).toFloat(),oy+(part.box.y*vh).toFloat()-paint.fontMetrics.ascent,paint) }
     }
     private fun drawDocument(canvas: Canvas) {
         val message=document ?: return

@@ -44,8 +44,13 @@ struct DialogueSourceGeometry: Equatable {
     var box: SourceBox
     var frameAspect: Double
     var frameMilliseconds: Int64
-    var valid: Bool { box.isValid && frameAspect.isFinite && (0.5...4).contains(frameAspect) && frameMilliseconds >= 0 }
-    var wire: [String:Any] { ["x":box.x,"y":box.y,"w":box.w,"h":box.h,"frame_aspect":frameAspect,"frame_ms":frameMilliseconds] }
+    var parts: [DialogueSourcePart] = []
+    var valid: Bool { box.isValid && frameAspect.isFinite && (0.5...4).contains(frameAspect) && frameMilliseconds >= 0 && parts.count <= 8 && parts.filter(\.speaker).count <= 1 && (parts.isEmpty || parts.contains { !$0.speaker }) && parts.allSatisfy { $0.box.isValid && box.contains($0.box,tolerance:0.002) } }
+    var wire: [String:Any] {
+        var value: [String:Any] = ["x":box.x,"y":box.y,"w":box.w,"h":box.h,"frame_aspect":frameAspect,"frame_ms":frameMilliseconds]
+        if !parts.isEmpty { value["parts"] = parts.map { ["x":$0.box.x,"y":$0.box.y,"w":$0.box.w,"h":$0.box.h,"role":$0.speaker ? "speaker" : "body"] as [String:Any] } }
+        return value
+    }
     // Real Vision fixtures confirm that this request's ROI observations are
     // local to that region for BOTH handlers. Selection already projects them
     // into the complete frame. Only a manually rounded crop needs rebasing.
@@ -63,6 +68,20 @@ struct DialogueSourceGeometry: Equatable {
         // Internal ROI edges can cut off another word/line. The outer image
         // edges cannot hide more visible image pixels and remain coverable.
         return !(region.x > 0 && box.x <= region.x+px || region.y > 0 && box.y <= region.y+py || region.x+region.w < 1 && box.x+box.w >= region.x+region.w-px || region.y+region.h < 1 && box.y+box.h >= region.y+region.h-py)
+    }
+}
+
+struct DialogueSourcePart: Equatable {
+    var box: SourceBox
+    var speaker = false
+}
+
+enum SourceCoverTiming {
+    /// absence includes the fade, matching TV's sourceGone deadline.
+    static func alpha(elapsed: Double, absence: Double, fade: Double) -> Double {
+        let remaining = max(0,absence)-max(0,elapsed)
+        guard remaining > 0 else { return 0 }
+        return fade <= 0 ? 1 : min(1,remaining/fade)
     }
 }
 

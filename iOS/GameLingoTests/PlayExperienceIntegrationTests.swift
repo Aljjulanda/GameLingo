@@ -48,6 +48,9 @@ final class PlayExperienceIntegrationTests: XCTestCase {
             _ = try ocr.recognize(pixels,roi:roi);_ = try ocr.recognize(pixels,roi:roi)
             let actual = try XCTUnwrap(ocr.sourceCoverage,"\(manual ? "manual crop" : "full buffer ROI") must have selected coverage")
             for (a,b) in zip([actual.x,actual.y,actual.w,actual.h],[expected.x,expected.y,expected.w,expected.h]) { XCTAssertEqual(a,b,accuracy:0.012,"\(manual ? "manual crop" : "full-buffer ROI") must match the independent full frame") }
+            XCTAssertEqual(ocr.sourceParts.count,1)
+            let part = try XCTUnwrap(ocr.sourceParts.first)
+            for (a,b) in zip([part.box.x,part.box.y,part.box.w,part.box.h],[expected.x,expected.y,expected.w,expected.h]) { XCTAssertEqual(a,b,accuracy:0.012) }
         }
     }
     /// Investigation only; not included in the release acceptance selection.
@@ -508,6 +511,92 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         await fulfillment(of:[stopped],timeout:30)
         let attachment = XCTAttachment(data:try JSONSerialization.data(withJSONObject:trace,options:[.prettyPrinted,.sortedKeys]),uniformTypeIdentifier:"public.json")
         attachment.name = "synthetic-automatic-menu-objective-source-to-output"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+    @MainActor
+    func testSourceCoverPreviewLeavesSpaceBetweenIndependentUnits() throws {
+        let view = SourceCoverPreviewCanvas(frame:CGRect(x:0,y:0,width:1920,height:1080))
+        view.sample = 1;view.showSpeaker = true
+        let format = UIGraphicsImageRendererFormat();format.scale = 1
+        let image = UIGraphicsImageRenderer(size:view.bounds.size,format:format).image { _ in view.draw(view.bounds) }
+        let pixels = try XCTUnwrap(image.cgImage)
+        var bytes = [UInt8](repeating:0,count:1920*1080*4)
+        try bytes.withUnsafeMutableBytes { data in
+            let context = try XCTUnwrap(CGContext(data:data.baseAddress,width:1920,height:1080,bitsPerComponent:8,bytesPerRow:1920*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.translateBy(x:0,y:1080);context.scaleBy(x:1,y:-1);context.draw(pixels,in:view.bounds)
+        }
+        for y in [760,832] {
+            let at = (y*1920+900)*4
+            for channel in 0..<3 { XCTAssertLessThanOrEqual(abs(Int(bytes[at+channel])-85),2,"Synthetic source gap must show the canvas") }
+        }
+        let mask = (720*1920+475)*4
+        for (channel,value) in [16,20,24].enumerated() { XCTAssertLessThanOrEqual(abs(Int(bytes[mask+channel])-value),2) }
+        let attachment = XCTAttachment(image:image);attachment.name = "source-cover-independent-preview-units";attachment.lifetime = .keepAlways;add(attachment)
+    }
+    @MainActor
+    func testFreshDialogueAcrossBackgroundComputeTransitionForModelAndPack() async throws {
+        // This exercises new OCR -> real model/pack -> publication without a View.
+        // A simulator cannot prove physical screen-lock runtime or HDMI delivery.
+        let inputs = ["Please wait here.","Follow me to the gate.","Do not open that door."]
+        for usePack in [false,true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+            defer { try? FileManager.default.removeItem(at:root) }
+            var store: TranslationPackStore?
+            if usePack {
+                let packStore = TranslationPackStore(root:root.appendingPathComponent("packs"));store = packStore
+                let file = root.appendingPathComponent("fixture.json")
+                let rows = zip(inputs,["انتظر هنا.","اتبعني إلى البوابة.","لا تفتح ذلك الباب."]).map { ["en":$0.0,"ar":$0.1] }
+                try JSONSerialization.data(withJSONObject:rows).write(to:file)
+                let imported: (Result<Void,Error>,LocalizationInspection) = await withCheckedContinuation { c in
+                    let importer = GameTranslationImporter()
+                    _ = importer.start(file,store:packStore,update:{_ in}) { c.resume(returning:($0,$1)) }
+                }
+                try imported.0.get();packStore.changeSelection(game:try XCTUnwrap(imported.1.gameId))
+                var ready = false
+                for _ in 0..<200 {
+                    let state: GamePackState = await withCheckedContinuation { c in packStore.sampleState { c.resume(returning:$0) } }
+                    if state.loaded { ready = true;break };try await Task.sleep(nanoseconds:20_000_000)
+                }
+                XCTAssertTrue(ready)
+            }
+            let model: URL
+            if usePack { model = root.appendingPathComponent("no-model") }
+            else { model = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"en_ar",withExtension:nil)) }
+            let translator = OfflineTranslator(folder:model,packs:store)
+            if !usePack {
+                let loaded = expectation(description:"Native model ready")
+                translator.load { result in if case .failure(let error) = result { XCTFail(error.localizedDescription) };loaded.fulfill() }
+                await fulfillment(of:[loaded],timeout:30)
+            }
+            var expected = "", outputs: [String] = [], identifiers = Set<String>()
+            var current: XCTestExpectation?
+            let pipeline = FramePipeline(translator:translator,softwareImageContext:true) { message in
+                guard message["type"] as? String == "subtitle_show", let source = message["source"] as? String else { return }
+                DispatchQueue.main.async {
+                    XCTAssertEqual(DialogueText.exactWords(source),DialogueText.exactWords(expected))
+                    XCTAssertFalse((message["translated"] as? String ?? "").isEmpty)
+                    XCTAssertTrue(identifiers.insert(message["id"] as? String ?? "").inserted)
+                    outputs.append(source);current?.fulfill();current = nil
+                }
+            }
+            var options = GameOptions();options.automaticMenuTranslation = false
+            pipeline.configureMenus(options);pipeline.configureSourceCover(usePack)
+            pipeline.start(roi:.dialogue,mode:.balanced)
+            for (index,source) in inputs.enumerated() {
+                expected = source;let shown = expectation(description:"New source \(index), pack=\(usePack)");current = shown
+                if index == 1 { pipeline.setBackground(true) }
+                if index == 2 { pipeline.setBackground(false) }
+                let pixels = try frame([(source,CGPoint(x:260,y:530),.white)])
+                let producer = Task { @MainActor in
+                    while !Task.isCancelled { pipeline.offer(pixels);try? await Task.sleep(nanoseconds:100_000_000) }
+                }
+                await fulfillment(of:[shown],timeout:45)
+                producer.cancel();await producer.value
+            }
+            XCTAssertEqual(outputs.count,3)
+            let drained = expectation(description:"Both OCR owners stopped")
+            pipeline.stop { drained.fulfill() };await fulfillment(of:[drained],timeout:30)
+        }
     }
     private func frame(_ text: [(String,CGPoint,UIColor)]) throws -> CVPixelBuffer {
         let image = UIGraphicsImageRenderer(size:CGSize(width:1280,height:720)).image { context in

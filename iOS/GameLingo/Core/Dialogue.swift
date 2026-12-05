@@ -108,6 +108,9 @@ struct DialogueJob: Equatable {
     var speakerArabic: String? = nil
     var speakerConfidence: Double? = nil
     var sourceGeometry: DialogueSourceGeometry? = nil
+    var receivedUptime: Double? = nil
+    var observedUptime: Double? = nil
+    var selectedUptime: Double? = nil
 }
 
 enum Observation {

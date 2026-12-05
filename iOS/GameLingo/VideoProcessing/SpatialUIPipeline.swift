@@ -75,7 +75,7 @@ final class SpatialUIPipeline {
         }
     }
     func memoryPressure() { queue.async { self.store?.releaseMemory(); self.failures = BoundedLRU(capacity:64) } }
-    func setBackground(_ value: Bool) { queue.async { self.ocr.setBackground(value) } }
+    func setBackground(_ value: Bool) { ocr.requestBackground(value) }
     func invalidate() { queue.async { self.clear() } }
     func setEnabled(_ value: Bool) {
         lock.lock(); let changed = enabled != value; enabled = value; lock.unlock()

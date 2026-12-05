@@ -39,18 +39,22 @@ class DialogueCoverTest {
         val before=Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888)
         val c=Canvas(before);c.drawColor(Color.rgb(42,54,64))
         val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {color=Color.YELLOW;textSize=32f;typeface=Typeface.DEFAULT_BOLD;setShadowLayer(4f,3f,3f,Color.BLACK)}
-        val block=RectF()
+        val block=RectF();val units=mutableListOf<DialoguePart>();val glyphBoxes=mutableListOf<RectF>()
         listOf("Alex:","We should leave before the guards return.","Keep close. There is another way through the gate.").forEachIndexed {i,line->
             val baseline=760f+42*i;val glyph=Rect();paint.getTextBounds(line,0,line.length,glyph)
             val bounds=RectF(520f+glyph.left,baseline+glyph.top,520f+glyph.right,baseline+glyph.bottom)
             if(i==0)block.set(bounds) else block.union(bounds)
+            glyphBoxes.add(bounds)
+            units.add(DialoguePart(SourceBox(bounds.left/1920.0,bounds.top/1080.0,bounds.width()/1920.0,bounds.height()/1080.0),i==0))
             paint.style=Paint.Style.STROKE;paint.strokeWidth=3f;c.drawText(line,520f,baseline,paint)
             paint.style=Paint.Style.FILL;c.drawText(line,520f,baseline,paint)
         }
         paint.clearShadowLayer();paint.color=Color.WHITE;paint.textSize=30f;c.drawText("HP 100",80f,80f,paint)
-        val g=DialogueGeometry(SourceBox(block.left/1920.0,block.top/1080.0,block.width()/1920.0,block.height()/1080.0),16.0/9,100)
+        val g=DialogueGeometry(SourceBox(block.left/1920.0,block.top/1080.0,block.width()/1920.0,block.height()/1080.0),16.0/9,100,units)
         val p=DialogueCover.plan("انتظر هنا.",g,settings(),1920,1080)!!
         assertTrue(p.mask.contains(block))
+        assertEquals(3,p.masks.size)
+        for(i in units.indices)assertTrue(p.masks[i].contains(glyphBoxes[i]))
         save(before,"actual-source-speaker-three-lines")
         val after=requireNotNull(before.copy(Bitmap.Config.ARGB_8888,true))
         DialogueCover.draw(Canvas(after),p,settings(),1f)
@@ -63,6 +67,8 @@ class DialogueCoverTest {
         }
         assertTrue(sourceYellow>100);assertEquals(0,remainingYellow)
         assertEquals(before.getPixel(95,70),after.getPixel(95,70))
+        val gapY=((glyphBoxes[1].bottom+glyphBoxes[2].top)/2).toInt()
+        assertEquals("Space between source lines stays visible",before.getPixel(900,gapY),after.getPixel(900,gapY))
         save(after,"actual-source-covered-short-arabic")
         before.recycle();after.recycle()
     }
@@ -151,4 +157,41 @@ class DialogueCoverTest {
         val moved=DialogueGeometry(SourceBox(.4,.6,.3,.2),16.0/9,3)
         assertEquals(moved,moved.stabilized(jitter))
     }
+    @Test fun multipartKeepsSpeakerAndBodyUnitsSeparateAndAllArabicLinesExactlyOnce() {
+        val parts=listOf(DialoguePart(SourceBox(.25,.55,.08,.03),true),DialoguePart(SourceBox(.25,.65,.5,.03)),DialoguePart(SourceBox(.25,.77,.45,.03)))
+        val g=DialogueGeometry(SourceBox(.25,.55,.5,.25),16.0/9,10,parts)
+        val text="يجب أن نغادر قبل عودة الحراس ونسلك الطريق الآخر عبر البوابة."
+        val p=requireNotNull(DialogueCover.plan(text,g,settings(),1920,1080,"Alex"))
+        assertEquals(3,p.masks.size)
+        val body=p.slices.filter {it.layout===p.layout}
+        assertEquals(text.length,body.last().layout.getLineEnd(body.last().end-1))
+        assertEquals((0 until p.layout.lineCount).toList(),body.flatMap {(it.first until it.end).toList()})
+        assertTrue(p.slices.any {it.layout.text.toString()=="Alex"})
+        for(i in p.masks.indices)for(j in i+1 until p.masks.size)assertFalse(RectF.intersects(p.masks[i],p.masks[j]))
+        val bitmap=Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888)
+        val c=Canvas(bitmap);c.drawColor(Color.rgb(42,54,64));DialogueCover.draw(c,p,settings(),1f)
+        assertEquals(Color.rgb(42,54,64),bitmap.getPixel(900,665))
+        save(bitmap,"multipart-speaker-and-body");bitmap.recycle()
+    }
+    @Test fun oneSourceLineTriesReadableSingleLineBeforeWrapping() {
+        val g=DialogueGeometry(SourceBox(.4,.7,.2,.04),16.0/9,10,listOf(DialoguePart(SourceBox(.4,.7,.2,.04))))
+        val s=settings().put("font_size",60).put("min_font_size",32)
+        val p=requireNotNull(DialogueCover.plan("يجب أن نغادر المكان قبل عودة الحراس عبر البوابة.",g,s,1920,1080))
+        assertEquals(1,p.layout.lineCount);assertTrue(p.paint.textSize>=32)
+        val long="يجب أن نغادر المكان قبل عودة الحراس عبر البوابة. ".repeat(8)
+        val wrapped=requireNotNull(DialogueCover.plan(long,g,s.put("max_height",80).put("max_lines",16),1920,1080))
+        assertTrue(wrapped.layout.lineCount>1);assertEquals(long.length,wrapped.layout.getLineEnd(wrapped.layout.lineCount-1))
+        assertTrue(wrapped.slices.all {it.rect.left>=0 && it.rect.right<=1920 && it.rect.top>=0 && it.rect.bottom<=1080})
+    }
+    @Test fun multipartParserRejectsMalformedExcessiveAndUncontainedParts() {
+        val valid=geometry().put("parts",org.json.JSONArray().put(JSONObject().put("role","body").put("x",.3).put("y",.75).put("w",.4).put("h",.03)))
+        assertNotNull(DialogueGeometry.parse(valid))
+        for(bad in listOf(JSONObject().put("role","word"),JSONObject().put("role","body").put("x",.01).put("y",.1).put("w",.1).put("h",.1))) {
+            assertNull(DialogueGeometry.parse(geometry().put("parts",org.json.JSONArray().put(bad))))
+        }
+        val tooMany=org.json.JSONArray();repeat(9) {tooMany.put(valid.getJSONArray("parts").getJSONObject(0))}
+        assertNull(DialogueGeometry.parse(geometry().put("parts",tooMany)))
+        assertNull(DialogueGeometry.parse(geometry().put("parts",org.json.JSONArray())))
+    }
+
 }

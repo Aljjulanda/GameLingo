@@ -122,12 +122,13 @@ struct DialogueCoverSettingsView: View {
                 Toggle("تغطية الحوار الأصلي بالترجمة",isOn:$model.settings.sourceCover.enabled)
                 Text("للحوارات فقط. تغطية بخلفية فوق النص وليست إزالة للنص من صورة اللعبة. إيقاف الخيار يعيد المظهر الحالي. لا تغيّر ملفات الألعاب هذه الإعدادات.").font(.footnote)
                 if model.settings.sourceCover.enabled && (!model.tvConnected || !model.tvDialogueCover || !model.tvStableCues || !model.tvSourceLifetime) {
-                    Text("يلزم تحديث تطبيق TV إلى نسخة تدعم تغطية الحوار. عند اتصال نسخة قديمة يستمر العرض الحالي.").foregroundColor(.orange).font(.footnote)
+                    Text("يلزم تحديث تطبيق TV إلى نسخة تدعم مربعات الحوار المنفصلة. عند اتصال نسخة قديمة يستمر العرض الحالي.").foregroundColor(.orange).font(.footnote)
                 }
                 Text("على الآيفون: العرض المحلي الحالي يبقى كما هو. المعاينة أدناه تشرح سياسة TV؛ اختلاف خط Android وتنضيده قد يغيّر التفاف الأسطر. المعاينة الفعلية على TV هي المرجع.").font(.footnote).foregroundColor(.secondary)
             }
             if model.settings.sourceCover.enabled {
                 Section("معاينة مباشرة — شاشة مرجعية 1920 × 1080") {
+                    Text("حالة المصدر أمثلة للمعاينة فقط؛ لا تغيّر اكتشاف الحوار أثناء اللعب.").font(.footnote)
                     Picker("حالة المصدر",selection:$sample) {
                         Text("سطر قصير").tag(0);Text("أسطر ومتحدث").tag(1);Text("العربية أطول").tag(2);Text("حافة الشاشة").tag(3);Text("هندسة مفقودة").tag(4)
                     }
@@ -164,11 +165,11 @@ struct DialogueCoverSettingsView: View {
                     Picker("المحاذاة",selection:Binding(get:{model.settings.sourceCover.string("alignment")},set:{model.settings.sourceCover.set("alignment",.string($0))})) {
                         Text("يمين").tag("right");Text("وسط").tag("center");Text("يسار").tag("left")
                     }
-                    Text("تتمدد العربية أولًا ثم يصغر الخط حتى الحد المقروء. قد تمنع حدود الشاشة بعض الخيارات. حد الثلاثة في العرض القديم يخص الجمل المتراكبة ويبقى كما هو.").font(.footnote)
+                    Text("للمصدر ذي السطر الواحد، يُجرّب سطر عربي واحد بتوسيع العرض ثم تصغير الخط حتى الحد المقروء، وبعدها الالتفاف عند الحاجة. قد تمنع حدود الشاشة بعض الخيارات. حد الثلاثة في العرض القديم يخص الجمل المتراكبة ويبقى كما هو.").font(.footnote)
                 }
                 Section("الظهور والاختفاء") {
                     number("fade_ms","مدة التلاشي عند الاختفاء — مللي ثانية")
-                    number("absence_ms","مهلة إضافية بعد تأكد غياب المصدر — مللي ثانية")
+                    number("absence_ms","مدة البقاء بعد غياب المصدر، تشمل التلاشي — مللي ثانية")
                     Text("تحديث الموضع لا يعيد حركة دخول. عند حوار جديد يُزال الحاجب السابق فورًا، وتُستبدل الترجمة ذريًا بعد جاهزيتها. غياب OCR مرة واحدة لا يمسح الحوار.").font(.footnote)
                 }
                 Section {
@@ -206,7 +207,7 @@ final class SourceCoverPreviewCanvas: UIView {
             let timer = Timer(timeInterval:1/30.0,repeats:true) { [weak self] timer in
                 guard let self, let started = self.exitStarted else { timer.invalidate(); return }
                 self.setNeedsDisplay()
-                if ProcessInfo.processInfo.systemUptime-started > (self.settings.number("absence_ms")+self.settings.number("fade_ms"))/1000+0.1 { timer.invalidate() }
+                if ProcessInfo.processInfo.systemUptime-started > self.settings.number("absence_ms")/1000+0.1 { timer.invalidate() }
             }
             redraw = timer; RunLoop.main.add(timer,forMode:.common)
         }
@@ -218,65 +219,89 @@ final class SourceCoverPreviewCanvas: UIView {
         context.scaleBy(x:bounds.width/1920,y:bounds.height/1080)
         UIColor.darkGray.setFill(); context.fill(CGRect(x:0,y:0,width:1920,height:1080))
         let s = settings
-        let source: CGRect
-        let original: String
+        // These are synthetic source units, not a detector setting.
+        let sources: [(String,CGRect,Bool)]
         switch sample {
-        case 0: source = CGRect(x:740,y:820,width:440,height:55); original = "Wait here."
-        case 3: source = CGRect(x:12,y:945,width:800,height:125); original = "Alex: Keep close.\nWe must leave before they return."
-        default: source = CGRect(x:480,y:788,width:960,height:140); original = "Alex: We should leave before the guards return.\nKeep close. There is another way through the gate."
+        case 0: sources = [("Wait here.",CGRect(x:740,y:820,width:440,height:55),false)]
+        case 3: sources = [("Alex",CGRect(x:12,y:900,width:100,height:40),true),("Keep close.",CGRect(x:12,y:965,width:800,height:40),false)]
+        default: sources = [("Alex",CGRect(x:480,y:700,width:110,height:40),true),("We should leave before the guards return.",CGRect(x:480,y:775,width:960,height:40),false),("Keep close. There is another way through the gate.",CGRect(x:480,y:850,width:1050,height:40),false)]
         }
-        let sourceParagraph = NSMutableParagraphStyle(); sourceParagraph.lineSpacing = 7
-        (original as NSString).draw(in:source,withAttributes:[.font:UIFont.systemFont(ofSize:36),.foregroundColor:UIColor.yellow,.paragraphStyle:sourceParagraph])
-        let base = sample == 0 ? "انتظر هنا." : sample == 2 ? String(repeating:"يجب أن نغادر المكان قبل عودة الحراس، ونسلك الطريق الآخر عبر البوابة. ",count:6) : "هذه ترجمة عربية أطول قليلًا لاختبار تغطية جميع أسطر الحوار الأصلي دون قص الكلمات."
-        let text = showSpeaker ? "\u{2066}Alex\u{2069}: "+base : base
+        for (original,r,_) in sources { (original as NSString).draw(in:r,withAttributes:[.font:UIFont.systemFont(ofSize:36),.foregroundColor:UIColor.yellow]) }
+        let text = sample == 0 ? "انتظر هنا." : sample == 2 ? String(repeating:"يجب أن نغادر المكان قبل عودة الحراس، ونسلك الطريق الآخر عبر البوابة. ",count:6) : "هذه ترجمة عربية أطول قليلًا لاختبار تغطية جميع أسطر الحوار الأصلي دون قص الكلمات."
         let px = CGFloat(s.number("padding_x")), py = CGFloat(s.number("padding_y"))
-        let moved = source.offsetBy(dx:s.number("offset_x")*19.2,dy:s.number("offset_y")*10.8).insetBy(dx:-px,dy:-py)
-        let mask = moved.intersection(CGRect(x:0,y:0,width:1920,height:1080))
+        let screen = CGRect(x:0,y:0,width:1920,height:1080)
+        let raw = sources.map { $0.1.offsetBy(dx:s.number("offset_x")*19.2,dy:s.number("offset_y")*10.8) }
+        var masks = raw.map { $0.insetBy(dx:-px,dy:-py).intersection(screen) }
+        for i in raw.indices { for j in raw.indices where j > i {
+            if raw[i].maxY <= raw[j].minY {
+                let mid = (raw[i].maxY+raw[j].minY)/2
+                masks[i].size.height = min(masks[i].maxY,mid-1)-masks[i].minY
+                let bottom = masks[j].maxY; masks[j].origin.y = max(masks[j].minY,mid+1); masks[j].size.height = bottom-masks[j].minY
+            }
+        } }
+        let body = sources.indices.filter { !sources[$0].2 }
         let maxW = CGFloat(s.number("max_width")*19.2), maxH = CGFloat(s.number("max_height")*10.8)
         let para = NSMutableParagraphStyle(); para.baseWritingDirection = .rightToLeft
         para.alignment = s.string("alignment") == "right" ? .right : s.string("alignment") == "left" ? .left : .center
         para.lineSpacing = s.number("line_spacing"); para.lineBreakMode = .byWordWrapping
-        var selected: (NSTextStorage,NSLayoutManager,NSTextContainer,CGFloat,CGFloat)?
-        var size = CGFloat(s.number("font_size"))
-        let minimum = CGFloat(s.number("min_font_size"))
-        if sample != 4 && !mask.isNull {
-            while size >= minimum {
-                let weight = UIFont.Weight(rawValue:CGFloat((s.number("font_weight")-400)/500)*0.6)
-                let attributes: [NSAttributedString.Key:Any] = [.font:UIFont.systemFont(ofSize:size,weight:weight),.foregroundColor:UIColor(Color(hex:s.string("text_color"))),.paragraphStyle:para]
-                let storage = NSTextStorage(string:text,attributes:attributes)
-                var width = min(maxW,max(1,mask.width))
+        typealias Slice = (NSTextStorage,NSLayoutManager,NSTextContainer,NSRange,CGRect,CGFloat,Int)
+        var selected: [Slice]?
+        let minimum = CGFloat(s.number("min_font_size")), base = CGFloat(s.number("font_size"))
+        let limits = body.count == 1 ? Array(Set([1,Int(s.number("max_lines"))])).sorted() : [Int(s.number("max_lines"))]
+        if sample != 4 {
+            for limit in limits {
+                var size = base
                 while true {
-                    let layout = NSLayoutManager(), container = NSTextContainer(size:CGSize(width:max(1,width-2*px),height:.greatestFiniteMagnitude))
-                    container.lineFragmentPadding = 0; layout.addTextContainer(container); storage.addLayoutManager(layout)
-                    layout.ensureLayout(for:container)
-                    let used = layout.usedRect(for:container)
-                    var count = 0
-                    layout.enumerateLineFragments(forGlyphRange:NSRange(location:0,length:layout.numberOfGlyphs)) { _,_,_,_,_ in count += 1 }
-                    if used.height+2*py <= maxH && count <= Int(s.number("max_lines")) && used.width <= container.size.width+1 {
-                        selected = (storage,layout,container,width,used.height+2*py); break
+                    let weight = UIFont.Weight(rawValue:CGFloat((s.number("font_weight")-400)/500)*0.6)
+                    let attributes: [NSAttributedString.Key:Any] = [.font:UIFont.systemFont(ofSize:size,weight:weight),.foregroundColor:UIColor(Color(hex:s.string("text_color"))),.paragraphStyle:para]
+                    var width = min(maxW,max(1,body.map { masks[$0].width }.max() ?? 1))
+                    while true {
+                        let storage = NSTextStorage(string:text,attributes:attributes), layout = NSLayoutManager()
+                        let container = NSTextContainer(size:CGSize(width:max(1,width-2*px),height:.greatestFiniteMagnitude))
+                        container.lineFragmentPadding = 0;layout.addTextContainer(container);storage.addLayoutManager(layout);layout.ensureLayout(for:container)
+                        var lines: [(NSRange,CGRect)] = []
+                        layout.enumerateLineFragments(forGlyphRange:NSRange(location:0,length:layout.numberOfGlyphs)) { r,_,_,range,_ in lines.append((range,r)) }
+                        var slices: [Slice] = []; var line = 0
+                        if !lines.isEmpty && lines.count <= limit && layout.usedRect(for:container).width <= container.size.width+1 {
+                            for (slot,index) in body.enumerated() {
+                                let count = (lines.count-line+body.count-slot-1)/(body.count-slot)
+                                if count == 0 { continue }
+                                let last = line+count-1, h = lines[last].1.maxY-lines[line].1.minY
+                                let anchor = raw[index]
+                                let target = CGRect(x:max(0,min(1920-width,anchor.midX-width/2)),y:max(0,min(1080-h,anchor.midY-h/2)),width:width,height:h)
+                                let range = NSRange(location:lines[line].0.location,length:NSMaxRange(lines[last].0)-lines[line].0.location)
+                                slices.append((storage,layout,container,range,target,lines[line].1.minY,index));line += count
+                            }
+                            if showSpeaker, let index = sources.indices.first(where:{sources[$0].2}) {
+                                let label = NSTextStorage(string:"\u{2066}Alex\u{2069}",attributes:attributes), manager = NSLayoutManager()
+                                let w = min(maxW,max(masks[index].width,label.size().width+2*px+2)), box = NSTextContainer(size:CGSize(width:max(1,w-2*px),height:.greatestFiniteMagnitude))
+                                box.lineFragmentPadding = 0;manager.addTextContainer(box);label.addLayoutManager(manager);manager.ensureLayout(for:box)
+                                let h = manager.usedRect(for:box).height, anchor = raw[index]
+                                let target = CGRect(x:max(0,min(1920-w,anchor.midX-w/2)),y:max(0,min(1080-h,anchor.midY-h/2)),width:w,height:h)
+                                slices.append((label,manager,box,NSRange(location:0,length:manager.numberOfGlyphs),target,0,index))
+                            }
+                            let overlaps = slices.indices.contains { i in slices.indices.contains { j in j > i && slices[i].4.intersects(slices[j].4) } } || slices.contains { slice in masks.indices.contains { $0 != slice.6 && slice.4.intersects(masks[$0]) } }
+                            if !overlaps && slices.reduce(CGFloat(0),{$0+$1.4.height}) <= maxH { selected = slices; break }
+                        }
+                        if width >= maxW { break }; width = min(maxW,width+max(20,maxW*0.08))
                     }
-                    storage.removeLayoutManager(layout)
-                    if width >= maxW { break }; width = min(maxW,width+max(20,maxW*0.08))
+                    if selected != nil || size <= minimum { break };size = max(minimum,size-2)
                 }
-                if selected != nil || size <= minimum { break }; size = max(minimum,size-2)
+                if selected != nil { break }
             }
         }
-        if let (storage,layout,container,w,h) = selected {
-            if let started = exitStarted {
-                let elapsed = (ProcessInfo.processInfo.systemUptime-started)*1000-settings.number("absence_ms")
-                let fade = settings.number("fade_ms")
-                let alpha = elapsed <= 0 ? 1 : fade <= 0 ? 0 : max(0,1-elapsed/fade)
-                context.setAlpha(alpha)
-            }
-            let target = CGRect(x:max(0,min(1920-w,mask.midX-w/2)),y:max(0,min(1080-h,mask.midY-h/2)),width:w,height:h)
+        if let slices = selected {
+            if let started = exitStarted { context.setAlpha(SourceCoverTiming.alpha(elapsed:(ProcessInfo.processInfo.systemUptime-started)*1000,absence:s.number("absence_ms"),fade:s.number("fade_ms"))) }
             UIColor(Color(hex:s.string("background_color"))).withAlphaComponent(s.number("background_opacity")/100).setFill()
-            let path = UIBezierPath(rect:mask); path.append(UIBezierPath(rect:target)); path.fill()
-            let origin = CGPoint(x:target.minX+px,y:target.minY+py)
-            withExtendedLifetime(storage) { layout.drawGlyphs(forGlyphRange:layout.glyphRange(for:container),at:origin) }
+            let path = UIBezierPath();for mask in masks { path.append(UIBezierPath(rect:mask)) };for slice in slices { path.append(UIBezierPath(rect:slice.4)) };path.fill()
+            for (storage,layout,_,range,target,y,_) in slices {
+                context.saveGState();context.clip(to:target)
+                withExtendedLifetime(storage) { layout.drawGlyphs(forGlyphRange:range,at:CGPoint(x:target.minX+px,y:target.minY-y)) };context.restoreGState()
+            }
         } else {
             let fallback = CGRect(x:150,y:620,width:1620,height:390)
-            UIColor.black.setFill(); context.fill(fallback)
-            let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center; paragraph.baseWritingDirection = .rightToLeft
+            UIColor.black.setFill();context.fill(fallback)
+            let paragraph = NSMutableParagraphStyle();paragraph.alignment = .center;paragraph.baseWritingDirection = .rightToLeft
             ("عودة للعرض الحالي: "+(sample == 4 ? "الهندسة غير متاحة" : "الحدود لا تكفي لخط مقروء")+"\n"+text as NSString).draw(in:fallback.insetBy(dx:24,dy:20),withAttributes:[.font:UIFont.systemFont(ofSize:36),.foregroundColor:UIColor.white,.paragraphStyle:paragraph])
         }
     }

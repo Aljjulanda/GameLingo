@@ -420,6 +420,7 @@ final class AppModel: ObservableObject {
     private var startAfterModelLoad = false
     private var lastStartFailure: String?
     private var pressureObserver: NSObjectProtocol?
+    private var lifecycleObservers: [NSObjectProtocol] = []
     @Published private(set) var spatialMetrics = SpatialMetrics()
     private var lastControlPhase: SessionControlSnapshot.Phase?
     private var lastControlWrite = 0.0
@@ -522,6 +523,30 @@ final class AppModel: ObservableObject {
 
     init(profileRoot: URL? = nil) {
         SessionControlStore.save(.stopped)
+        // Application lifetime, independent of any visible SwiftUI scene.
+        let center = NotificationCenter.default
+        let processor = pipeline
+        lifecycleObservers = [
+            center.addObserver(forName:UIApplication.willResignActiveNotification,object:nil,queue:.main) { [weak self] _ in
+                processor.setBackground(true)
+                Task { @MainActor [weak self] in
+                    guard UIApplication.shared.applicationState != .active else { return };self?.prepareForInactivity()
+                }
+            },
+            center.addObserver(forName:UIApplication.didEnterBackgroundNotification,object:nil,queue:.main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard UIApplication.shared.applicationState == .background else { return };self?.background()
+                }
+            },
+            center.addObserver(forName:UIApplication.didBecomeActiveNotification,object:nil,queue:.main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard UIApplication.shared.applicationState == .active else { return };self?.foreground()
+                }
+            },
+            center.addObserver(forName:UIApplication.protectedDataWillBecomeUnavailableNotification,object:nil,queue:.main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.recordSession("lifecycle.protected_data_unavailable","Inspect decoder/OCR/translation/TV progress; no game text") }
+            }
+        ]
         memoryCheckpoints["app.initialized"] = ResourceMonitor.residentBytes()
         translator.onResource = { [weak self] stage,bytes in
             self?.memoryCheckpoints[stage] = bytes
@@ -691,7 +716,7 @@ final class AppModel: ObservableObject {
         hub.onCapabilities = { [weak self] in
             self?.tvDocuments = $0.contains("document_v1"); self?.tvSpeakers = $0.contains("speaker_v1")
             self?.tvSpatial = $0.contains("spatial_v1"); self?.tvMenus = $0.contains("menu_v1"); self?.tvRegionEditing = $0.contains("roi_edit_v1"); self?.tvPersistentPreview = $0.contains("persistent_preview_v1")
-            self?.tvSourceLifetime = $0.contains("source_lifetime_v1"); self?.tvStableCues = $0.contains("stable_cue_v1"); self?.tvDialogueCover = $0.contains("dialogue_cover_v1")
+            self?.tvSourceLifetime = $0.contains("source_lifetime_v1"); self?.tvStableCues = $0.contains("stable_cue_v1"); self?.tvDialogueCover = $0.contains("dialogue_cover_parts_v2")
         }
         hub.onRenderSignature = { [weak self] trace in if self?.quality[.punctuationTrace] == true { self?.tvRenderSignature = trace } }
         hub.onDisplayAck = { [weak self] id in
@@ -905,7 +930,14 @@ final class AppModel: ObservableObject {
         SessionReportRecorder.shared.event("document.page_offered",token:diagnosticToken,fields:["page":String(readingPage+1),"pages":String(readingPages.count)])
         hub.publish(TVProtocol.envelope("document_show",fields:["translated":readingPages[readingPage],"page":readingPage+1,"pages":readingPages.count]))
     }
+    deinit { lifecycleObservers.forEach(NotificationCenter.default.removeObserver) }
+    func prepareForInactivity() {
+        pipeline.setBackground(true)
+        relaxDisplay()
+        if policy.wanted { recordSession("lifecycle.inactive","CPU requested before background transition") }
+    }
     func background() {
+        guard policy.foreground else { return }
         lifecycle += 1; policy.foreground = false
         if policy.wanted { recordSession("lifecycle.background","UI left foreground; user intent remains active") }
         relaxDisplay()
