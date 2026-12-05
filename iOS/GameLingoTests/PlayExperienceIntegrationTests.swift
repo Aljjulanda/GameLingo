@@ -522,7 +522,9 @@ final class PlayExperienceIntegrationTests: XCTestCase {
         var bytes = [UInt8](repeating:0,count:1920*1080*4)
         try bytes.withUnsafeMutableBytes { data in
             let context = try XCTUnwrap(CGContext(data:data.baseAddress,width:1920,height:1080,bitsPerComponent:8,bytesPerRow:1920*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.translateBy(x:0,y:1080);context.scaleBy(x:1,y:-1);context.draw(pixels,in:view.bounds)
+            // CGImage is already rasterized. Read its rows directly; applying
+            // UIKit's drawing flip here samples the vertically reflected pixel.
+            context.draw(pixels,in:view.bounds)
         }
         for y in [760,832] {
             let at = (y*1920+900)*4
