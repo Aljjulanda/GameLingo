@@ -525,10 +525,10 @@ final class AppModel: ObservableObject {
         SessionControlStore.save(.stopped)
         // Application lifetime, independent of any visible SwiftUI scene.
         let center = NotificationCenter.default
-        let processor = pipeline
+        let lifecycleProcessor = pipeline
         lifecycleObservers = [
             center.addObserver(forName:UIApplication.willResignActiveNotification,object:nil,queue:.main) { [weak self] _ in
-                processor.setBackground(true)
+                lifecycleProcessor.setBackground(true)
                 Task { @MainActor [weak self] in
                     guard UIApplication.shared.applicationState != .active else { return };self?.prepareForInactivity()
                 }
