@@ -39,7 +39,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .menus: return "قائمة منيو menu قوائم اقتراح تلقائي قراءة محاذاة جهة فجوة"
         case .model: return "تنزيل تحميل استيراد حذف اوفلاين offline Argos"
         case .advanced: return "جودة OCR سياق ذاكرة مصطلحات منطقة حوار أرقام نفي متحدث"
-        case .experiments: return "خلفية قفل صوت صامت تجريبي"
+        case .experiments: return "خلفية قفل صوت PS5 الحقيقي تجريبي"
         case .improvement: return "جمع أمثلة موافقة تصدير حذف تعلم تراجع"
         case .diagnostics: return "سرعة بطارية حرارة ذاكرة قياس تأخير سجل تسجيل اختبار"
         case .help: return "تعليمات مساعدة مصادر خصوصية تراخيص إعداد أول استخدام خطوات"

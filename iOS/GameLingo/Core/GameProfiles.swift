@@ -1,10 +1,10 @@
 import Foundation
 
 enum DisplayDestination: String, Codable, CaseIterable {
-    case phone, television, both
-    var phoneEnabled: Bool { self != .television }
-    var tvEnabled: Bool { self != .phone }
-    var title: String { switch self { case .phone: return "الآيفون فقط"; case .television: return "التلفزيون فقط"; case .both: return "كلاهما" } }
+    case phone, television, both, twitch
+    var phoneEnabled: Bool { self == .phone || self == .both }
+    var tvEnabled: Bool { self == .television || self == .both }
+    var title: String { switch self { case .phone: return "الآيفون فقط"; case .television: return "مستقبل التلفزيون"; case .both: return "الآيفون ومستقبل التلفزيون"; case .twitch: return "Twitch · دردشة PS5" } }
 }
 
 struct GameOptions: Codable, Equatable {

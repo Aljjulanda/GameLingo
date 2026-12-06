@@ -167,7 +167,7 @@ struct PerformanceView: View {
                     LabeledContent("الذاكرة المتاحة للعملية",value:String(format:"%.0f MB",Double(model.availableMemory)/1048576))
                     LabeledContent("وضع الأداء",value:model.settings.mode.title)
                     Text("تصفّر القياسات حتى وصول إطارات حقيقية. تُخفّض العينات عند الحرارة أو وضع الطاقة المنخفضة، وتتوقف الجلسة عند الحرارة الحرجة.").font(.footnote).foregroundColor(.secondary)
-                    Text("تجربة الصوت الصامت اختيارية ولا تضمن استمرار التنفيذ. تأكيد الرسم يصل من تطبيق TV المتوافق، ولا يغني عن التحقق من ظهور حوار جديد فعليًا أثناء القفل. قياسات البطارية تقريبية وليست اختبار طاقة مخبريًا.").font(.footnote).foregroundColor(.secondary)
+                    Text("تشغيل صوت PS5 الحقيقي اختياري ولا يثبت استمرار كل مراحل الترجمة. تأكيد رسم مستقبل TV وقبول Twitch للإرسال قياسان مختلفان، ويلزم التحقق بصريًا من حوار جديد أثناء القفل. قياسات البطارية تقريبية وليست اختبار طاقة مخبريًا.").font(.footnote).foregroundColor(.secondary)
                 }
                 Section("تكلفة Smart Reading · عند الطلب فقط") {
                     metric("OCR للمستند",model.metrics.documentOCRMilliseconds,suffix:"ms")

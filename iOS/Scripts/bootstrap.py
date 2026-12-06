@@ -61,6 +61,7 @@ def patch_pylux(path):
     third_party = replace_exact(third_party, 'GIT_TAG miniupnpc_2_2_8', 'GIT_TAG b55145ec095652289a59c33603f3abafee898273')
     # FetchContent cannot shallow-clone an arbitrary pinned SHA reliably.
     third_party = third_party.replace('GIT_SHALLOW TRUE', 'GIT_SHALLOW FALSE')
+    third_party = replace_exact(third_party, 'GIT_TAG v1.5.2', 'GIT_TAG ddbe48383984d56acd9e1ab6a090c54ca6b735a6')
     third_party = replace_exact(third_party, '\t# Configure opus build options before fetching', '\tif(CHIAKI_LIB_ENABLE_OPUS)\n\t# Configure opus build options before fetching')
     third_party = replace_exact(third_party, '\tadd_library(Opus::opus ALIAS opus)', '\tadd_library(Opus::opus ALIAS opus)\n\tendif()')
     # macOS pkg-config results must never become dependencies of an iOS binary.
@@ -68,6 +69,9 @@ def patch_pylux(path):
     third_party = replace_exact(third_party, '\t\tif (PkgLibIdn2_FOUND)',
                                 '\t\tif (NOT IOS AND PkgLibIdn2_FOUND AND TARGET PkgConfig::PkgLibIdn2)')
     (path / 'third-party/CMakeLists.txt').write_text(third_party, encoding='utf-8', newline='\n')
+    lib = subprocess.check_output(['git', 'show', 'HEAD:lib/CMakeLists.txt'], cwd=path, text=True)
+    lib = replace_exact(lib, '\tfind_package(Opus REQUIRED)', '\tif(NOT TARGET Opus::opus)\n\t\tfind_package(Opus REQUIRED)\n\tendif()')
+    (path / 'lib/CMakeLists.txt').write_text(lib, encoding='utf-8', newline='\n')
     for name in ('audioreceiver.c', 'audiosender.c'):
         source = subprocess.check_output(['git', 'show', f'HEAD:lib/src/{name}'], cwd=path, text=True)
         source = replace_exact(source, '#ifdef CHIAKI_LIB_ENABLE_OPUS', '#if CHIAKI_LIB_ENABLE_OPUS')

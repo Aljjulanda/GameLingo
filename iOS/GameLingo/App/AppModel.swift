@@ -135,6 +135,8 @@ final class AppModel: ObservableObject {
             SessionReportRecorder.shared.event("configuration.game_options_changed",token:diagnosticToken,fields:["destination":gameOptions.destination.rawValue,"menus_enabled":String(gameOptions.menusEnabled),"configured_menus":String(gameOptions.allowedMenus.count),"automatic_menus":String(gameOptions.automaticMenuTranslationEnabled)])
             guard !applyingProfile else { return }
             if oldValue.destination != gameOptions.destination {
+                pipeline.configureTwitch(gameOptions.destination == .twitch)
+                twitch.select(gameOptions.destination == .twitch)
                 localSubtitles.clear(); hub.publish(TVProtocol.envelope("subtitle_clear"))
                 localMenuItems = []; localMenuUntil = 0; hub.publish(TVProtocol.envelope("menu_clear"))
                 if previewActive { preview(false); preview(true) }
@@ -189,6 +191,7 @@ final class AppModel: ObservableObject {
     lazy var translator = OfflineTranslator(packs:packLibrary.store)
     let hub = TVHub()
     let remote = RemotePlayService()
+    let twitch = TwitchOutput()
     private let outputFence = DeliveryFence()
     private lazy var pipeline = FramePipeline(translator:translator,deliveryFence:outputFence,publish:{ [weak self,fence = self.outputFence,packs = self.packLibrary.store] message in
         let epoch = fence.snapshot()
@@ -208,6 +211,7 @@ final class AppModel: ObservableObject {
         SessionReportRecorder.shared.event("output.route",token:diagnosticToken,fields:["type":message["type"] as? String ?? "unknown","id":message["id"] as? String ?? message["menu_id"] as? String ?? "none","destination":gameOptions.destination.rawValue],every:16)
         let type = message["type"] as? String ?? ""
         guard running || ["subtitle_clear","document_hide","menu_clear"].contains(type) else { SessionReportRecorder.shared.event("output.route_rejected",token:diagnosticToken,fields:["reason":"not_running","type":type]); return }
+        twitch.observe(rawMessage)
         if type == "menu_snapshot", !gameOptions.automaticMenuTranslationEnabled,
            !(message["menu_id"] as? String ?? "").hasPrefix("current-") {
             SessionReportRecorder.shared.event("output.route_rejected",token:diagnosticToken,fields:["reason":"automatic_menus_disabled"]); return
@@ -281,6 +285,7 @@ final class AppModel: ObservableObject {
         regionTicket = nil; regionGame = nil; hub.publish(TVProtocol.envelope("roi_edit_end"))
         preview(false); pipeline.interrupt(); translator.cancel()
         outputFence.invalidate()
+        twitch.invalidate()
         do {
             guard let profileStore else { return }
             let title = packLibrary.state.registry.packs.first(where:{$0.manifest.gameId == game})?.manifest.gameTitle ?? (id == "general" ? "عام" : id)
@@ -297,6 +302,7 @@ final class AppModel: ObservableObject {
             quality = value.quality
             applyingProfile = false; profileReady = true; gameProfiles = profileStore.profiles
             configureMenuOptions()
+            twitch.select(gameOptions.destination == .twitch); pipeline.configureTwitch(gameOptions.destination == .twitch)
             pipeline.configureRegion(value.dialogueRegion,manual:value.manualDialogueRegion)
             pipeline.configureSpatial(game:id,version:packLibrary.store.spatialVersion)
             if let pack = packLibrary.state.registry.packs.first(where:{$0.manifest.gameId == id}), pack.enabled != value.packEnabled { packLibrary.store.enable(pack.id,value.packEnabled) }
@@ -522,6 +528,7 @@ final class AppModel: ObservableObject {
     }
 
     init(profileRoot: URL? = nil) {
+        remote.onAudio = { [buffer = audio.buffer] pcm,frames,channels,rate in buffer.append(pcm,frames:frames,channels:channels,rate:rate) }
         SessionControlStore.save(.stopped)
         // Application lifetime, independent of any visible SwiftUI scene.
         let center = NotificationCenter.default
@@ -601,7 +608,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let key = self.packLibrary.store.outputKey
             if key != self.configuredPackKey {
-                self.configuredPackKey = key; self.outputFence.invalidate()
+                self.configuredPackKey = key; self.outputFence.invalidate(); self.twitch.invalidate()
                 self.configureMenuOptions()
                 self.pipeline.configureSpatial(game:self.packLibrary.state.registry.selectedGame ?? "general",version:self.packLibrary.store.spatialVersion)
                 SessionReportRecorder.shared.event("translation.source_changed",token:self.diagnosticToken,fields:["game":self.packLibrary.state.registry.selectedGame ?? "general","library_loaded":String(self.packLibrary.state.loaded),"wanted":String(self.policy.wanted),"audio_active":String(self.policy.audioActive)])
@@ -639,7 +646,7 @@ final class AppModel: ObservableObject {
         }
         remote.onState = { [weak self] in self?.remoteStatus = $0 }
         remote.onLoginPIN = { [weak self] in self?.loginRequired = true }
-        remote.onInterruption = { [weak self] in self?.pipeline.interrupt() }
+        remote.onInterruption = { [weak self] in self?.twitch.invalidate(); self?.pipeline.interrupt() }
         remote.onStopped = { [weak self] in
             guard let self, self.policy.wanted else { return }
             self.sessionStatus = "انقطع بث PS5؛ جارٍ الاسترداد"
@@ -759,7 +766,7 @@ final class AppModel: ObservableObject {
                 }
                 self.refreshAddresses()
                 self.hub.validateAddress()
-                if !available { if self.policy.wanted { self.pipeline.interrupt(); self.sessionStatus = "بانتظار Wi-Fi" } }
+                if !available { if self.policy.wanted { self.twitch.invalidate(); self.pipeline.interrupt(); self.sessionStatus = "بانتظار Wi-Fi" } }
                 else { self.recoverSession() }
             }
         }
@@ -781,7 +788,11 @@ final class AppModel: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         if running && measurement.started == nil { measurement.start(now:now) }
         if policy.wanted && lastSystemSample > 0 && now-lastSystemSample > 8 { recordSession("execution.callback_gap","Main callback gap=\(Int(now-lastSystemSample))s; OS suspension is not confirmed") }
-        lastSystemSample = now; remote.sampleHealth()
+        lastSystemSample = now; remote.sampleHealth(); audio.recover()
+        if running {
+            SessionReportRecorder.shared.event("audio.pcm_progress",token:diagnosticToken,fields:audio.buffer.progress,every:15)
+            SessionReportRecorder.shared.event("twitch.progress",token:diagnosticToken,fields:["enabled":String(gameOptions.destination == .twitch),"accepted":String(twitch.accepted),"rejected":String(twitch.rejected),"uncertain":String(twitch.uncertain),"depth":String(twitch.queueDepth)],every:15)
+        }
         let usage = resources.sample(); cpuPercent = usage.cpu; residentMegabytes = Double(usage.residentBytes)/1048576
         if running { peakResident = max(peakResident,usage.residentBytes) }
         memoryCheckpoints[running ? "session.steady_latest" : "session.idle_latest"] = usage.residentBytes
@@ -861,7 +872,10 @@ final class AppModel: ObservableObject {
             measurement.start(now:lastSystemSample); peakResident = 0; spatialAcknowledgements = 0; displayLatency = LatencySamples(); PipelineProbe.reset()
             measurement.sample(now:lastSystemSample,active:true,rss:ResourceMonitor.residentBytes(),cpu:-1,battery:Double(UIDevice.current.batteryLevel),charge:UIDevice.current.batteryState.rawValue,thermal:ProcessInfo.processInfo.thermalState.rawValue,processing:false)
             recordSession("session.start","Counters reset for this user-started session")
+            pipeline.configureTwitch(gameOptions.destination == .twitch)
+            twitch.select(gameOptions.destination == .twitch); twitch.begin()
             sessionStatus = "جارٍ بدء الجلسة"; recoveryAttempts = 0
+            remote.setAudioEnabled(policy.experimentalAudio)
             if policy.experimentalAudio { audio.start() }
             try remote.connect(console)
             pipeline.start(roi:settings.roi,mode:settings.mode); pipelineActive = true; running = true
@@ -880,6 +894,7 @@ final class AppModel: ObservableObject {
         }
     }
     func stop(reason: String = "أوقفها المستخدم") {
+        twitch.stop(); remote.setAudioEnabled(false)
         SessionReportRecorder.shared.event("session.stop_requested",token:diagnosticToken,fields:["was_running":String(running)])
         if running {
             let finalUsage = resources.sample()
@@ -957,6 +972,7 @@ final class AppModel: ObservableObject {
     func updateBackgroundExperiment() {
         retainedProfileBackgroundAudio = nil // An explicit preference change owns this setting.
         policy.experimentalAudio = settings.advanced.backgroundAudio
+        remote.setAudioEnabled(policy.experimentalAudio && policy.wanted)
         if policy.wanted && policy.experimentalAudio { audio.start() }
         else { audio.stop() }
     }
@@ -983,7 +999,7 @@ final class AppModel: ObservableObject {
         guard !policy.canExecute else { return }
         if startAfterModelLoad { startAfterModelLoad = false }
         recordSession("execution.unavailable","Finite execution grace expired; awaiting execution opportunity")
-        remote.suspend(); pipeline.pause(); pipelineActive = false; hub.stop(); hubStarting = false
+        twitch.invalidate(); remote.suspend(); pipeline.pause(); pipelineActive = false; hub.stop(); hubStarting = false
         sessionStatus = "التنفيذ غير متاح؛ الاستئناف عند سماح iOS أو العودة للتطبيق"
         streamConnected = false; syncControl()
     }
@@ -1005,6 +1021,7 @@ final class AppModel: ObservableObject {
         guard policy.network else { sessionStatus = "بانتظار الشبكة"; return }
         if policy.experimentalAudio && !audio.wanted { audio.start() }
         else { audio.recover() }
+        remote.setAudioEnabled(policy.experimentalAudio)
         guard policy.canRecover else { sessionStatus = "بانتظار السماح بالتنفيذ"; return }
         refreshAddresses()
         guard !addresses.isEmpty else { sessionStatus = "بانتظار عنوان Wi-Fi محلي"; scheduleRecovery(); return }

@@ -58,10 +58,10 @@ struct BackgroundExperimentView: View {
     var body: some View {
         Form {
             Section("تشغيل الجلسة والخلفية") {
-                Toggle("تجربة الصوت الصامت في الخلفية",isOn:$model.settings.advanced.backgroundAudio)
+                Toggle("تشغيل صوت PS5 الحقيقي لدعم الخلفية",isOn:$model.settings.advanced.backgroundAudio)
                 Text(model.sessionStatus)
                 Text(model.audioStatus).font(.footnote)
-                Text("اختياري وتجريبي. لا يشغّل صوت PS5 ولا يعرض الفيديو. قد يعلّق iOS التطبيق أو يمنع الاستئناف أثناء القفل. نجاح التجربة يُقاس بوصول جمل جديدة إلى TCL؛ ظهور جلسة صوت لا يثبت ذلك.").font(.footnote).foregroundColor(.secondary)
+                Text("اختياري. يشغّل صوت اللعبة الفعلي على الآيفون أو مخرج الصوت المختار، ولا يعرض الفيديو. يتوقف التشغيل عند انقطاع صوت المصدر؛ لا يُولّد صوتًا لإبقاء التطبيق نشطًا. استمرار قراءة حوار جديد وترجمته وإرساله أثناء القفل يحتاج اختبار جهاز فعلي؛ تشغيل الصوت وحده لا يثبت نجاحه.").font(.footnote).foregroundColor(.secondary)
             }
         }.navigationTitle("تجربة الخلفية")
     }

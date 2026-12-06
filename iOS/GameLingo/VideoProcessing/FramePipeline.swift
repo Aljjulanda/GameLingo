@@ -156,6 +156,8 @@ final class FramePipeline {
     private var geometryCue: String?
     private var latestSourceGeometry: DialogueSourceGeometry?
     private var sourceCoverEnabled = false
+    private var twitchOutput = false
+    func configureTwitch(_ enabled: Bool) { queue.async { self.twitchOutput = enabled } }
     func configureSourceCover(_ enabled: Bool) { queue.async { self.sourceCoverEnabled = enabled } }
     private var sourceObservedAt = 0.0
     private var advanced = AdvancedSettings()
@@ -552,7 +554,7 @@ final class FramePipeline {
                 SessionReportRecorder.shared.event("dialogue.recognition_uncertain",token:diagnostic,every:16)
                 return
             }
-            switch tracker.observe(text:content.text,box:box,now:now,frameMilliseconds:stamp,speaker:content.speaker,confidence:ocr.confidence,strictIdentity:true,geometryIndependentIdentity:sourceCoverEnabled) {
+            switch tracker.observe(text:content.text,box:box,now:now,frameMilliseconds:stamp,speaker:content.speaker,confidence:ocr.confidence,strictIdentity:true,geometryIndependentIdentity:sourceCoverEnabled || twitchOutput) {
             case .unchanged: SessionReportRecorder.shared.event("dialogue.dedup_unchanged",token:diagnostic,every:64); SessionReportRecorder.shared.event("dialogue.no_translation_needed",token:diagnostic,fields:["reason":"same_cue_or_absence_pending"],every:64)
             case .gone(let id):
                 geometryCue = nil; latestSourceGeometry = nil

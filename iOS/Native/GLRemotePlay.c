@@ -4,6 +4,7 @@
 #include <chiaki/discoveryservice.h>
 #include <chiaki/session.h>
 #include <chiaki/regist.h>
+#include <chiaki/opusdecoder.h>
 #include <arpa/inet.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -62,7 +63,27 @@ void GLRegistrationDestroy(GLRegistration *r) {
 }
 
 struct GLSession { ChiakiSession session; ChiakiLog log; char *host; bool started; atomic_bool recovery;
-    GLSessionCallback event;GLVideoCallback video;void *context; };
+    GLSessionCallback event;GLVideoCallback video;void *context;
+    ChiakiOpusDecoder audio_decoder; ChiakiAudioSink decoded_sink; GLAudioCallback audio; atomic_bool audio_enabled;
+    uint32_t channels, rate; };
+static void audio_settings(uint32_t channels,uint32_t rate,void *user) {
+    GLSession *s=user;s->channels=channels;s->rate=rate;
+}
+static void audio_pcm(int16_t *samples,size_t frames,void *user) {
+    GLSession *s=user;
+    if(s->audio && atomic_load(&s->audio_enabled)) s->audio(samples,frames,s->channels,s->rate,s->context);
+}
+static void audio_header(ChiakiAudioHeader *header,void *user) {
+    GLSession *s=user;s->decoded_sink.header_cb(header,s->decoded_sink.user);
+}
+static void audio_packet(uint8_t *bytes,size_t count,void *user) {
+    GLSession *s=user;
+    if(atomic_load(&s->audio_enabled)) s->decoded_sink.frame_cb(bytes,count,s->decoded_sink.user);
+}
+void GLSessionSetAudio(GLSession *s,GLAudioCallback callback,bool enabled) {
+    if(s && !s->started) { s->audio=callback;atomic_store(&s->audio_enabled,enabled); }
+}
+void GLSessionSetAudioEnabled(GLSession *s,bool enabled) { if(s)atomic_store(&s->audio_enabled,enabled); }
 static void session_event(ChiakiEvent *event, void *user) {
     GLSession *s=user;
     if(event->type==CHIAKI_EVENT_CONNECTED)s->event(1,0,s->context);
@@ -105,6 +126,12 @@ GLSession *GLSessionCreate(const char *host,const uint8_t *registration_key,size
     info.enable_dualsense=false;info.packet_loss_max=0.05;
     *error=chiaki_session_init(&s->session,&info,&s->log);
     if(*error) { free(s->host);free(s);return NULL; }
+    atomic_init(&s->audio_enabled,false);
+    chiaki_opus_decoder_init(&s->audio_decoder,&s->log);
+    chiaki_opus_decoder_set_cb(&s->audio_decoder,audio_settings,audio_pcm,s);
+    chiaki_opus_decoder_get_sink(&s->audio_decoder,&s->decoded_sink);
+    ChiakiAudioSink sink={0};sink.header_cb=audio_header;sink.frame_cb=audio_packet;sink.user=s;
+    chiaki_session_set_audio_sink(&s->session,&sink);
     chiaki_session_set_event_cb(&s->session,session_event,s);
     chiaki_session_set_video_sample_cb(&s->session,video_sample,s);
     // No controller state is sent by this bridge. Account/controller coexistence still requires a device test.
@@ -116,5 +143,5 @@ int GLSessionLoginPIN(GLSession *s,const char *pin) { return s && pin ? chiaki_s
 void GLSessionDestroy(GLSession *s) {
     if(!s)return;
     if(s->started) { chiaki_session_stop(&s->session);chiaki_session_join(&s->session); }
-    chiaki_session_fini(&s->session);free(s->host);free(s);
+    chiaki_session_fini(&s->session);chiaki_opus_decoder_fini(&s->audio_decoder);free(s->host);free(s);
 }

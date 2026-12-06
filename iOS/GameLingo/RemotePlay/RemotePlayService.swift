@@ -9,8 +9,10 @@ struct DiscoveredConsole: Identifiable {
 private final class StreamContext {
     let decoder = VideoDecoder(hevc: false)
     let event: (Int,Int) -> Void
-    init(event: @escaping (Int,Int) -> Void, frame: @escaping (CVPixelBuffer) -> Void) {
-        self.event = event; decoder.onFrame = frame
+    let audio: (UnsafePointer<Int16>,Int,UInt32,UInt32) -> Void
+    init(event: @escaping (Int,Int) -> Void, frame: @escaping (CVPixelBuffer) -> Void,
+         audio: @escaping (UnsafePointer<Int16>,Int,UInt32,UInt32) -> Void) {
+        self.event = event; decoder.onFrame = frame; self.audio = audio
     }
 }
 
@@ -51,6 +53,9 @@ final class RemotePlayService {
     var onState: ((String) -> Void)?
     var onLoginPIN: (() -> Void)?
     var onFrame: ((CVPixelBuffer) -> Void)?
+    var onAudio: ((UnsafePointer<Int16>,Int,UInt32,UInt32) -> Void)?
+    private var audioEnabled = false
+    func setAudioEnabled(_ enabled: Bool) { control.async { self.audioEnabled = enabled; GLSessionSetAudioEnabled(self.session,enabled) } }
     var onInterruption: (() -> Void)?
     var onStopped: (() -> Void)?
     var onAvailability: ((Bool) -> Void)?
@@ -210,7 +215,7 @@ final class RemotePlayService {
                 default: break
                 }
             }
-        },frame: { [weak self] frame in self?.onFrame?(frame) })
+        },frame: { [weak self] frame in self?.onFrame?(frame) },audio: { [weak self] pcm,frames,channels,rate in self?.onAudio?(pcm,frames,channels,rate) })
         context = ctx
         var error: Int32 = 0
         session = console.registrationKey.withUnsafeBytes { registration in
@@ -227,6 +232,10 @@ final class RemotePlayService {
             }
         }
         if let session {
+            GLSessionSetAudio(session,{ pcm,frames,channels,rate,user in
+                guard let pcm, let user else { return }
+                Unmanaged<StreamContext>.fromOpaque(user).takeUnretainedValue().audio(pcm,frames,channels,rate)
+            },audioEnabled)
             ctx.decoder.onRecoveryNeeded = { [weak self] _ in self?.control.async { [weak self] in
                 guard let self, self.sessionEpoch == epoch, self.session != nil else { return }
                 self.accounting.decoderRequested(); self.telemetry("decoder.recovery_request","VideoToolbox requested native IDR recovery")

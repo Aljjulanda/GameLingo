@@ -1,19 +1,22 @@
 import AVFAudio
 import UIKit
 
-/// Opt-in silent-audio experiment. An active engine is not proof of background
-/// OCR execution. No microphone, PS5 audio, video renderer or audio ducking.
+/// Opt-in playback of actual PS5 PCM. Audio playback alone is not proof of
+/// ongoing OCR, translation or delivery while the phone is locked.
 @MainActor
 final class BackgroundAudio {
     var onChange: ((Bool,Bool,String) -> Void)?
     var onRecovery: (() -> Void)?
     private var engine: AVAudioEngine?
+    let buffer = RemoteAudioBuffer()
     private var observers: [NSObjectProtocol] = []
     private(set) var wanted = false
     private(set) var interrupted = false
     private let session = AVAudioSession.sharedInstance()
     private var lastRecoveryAttempt = -100.0
     init() {
+        buffer.onArrival = { [weak self] in Task { @MainActor in self?.recover() } }
+        buffer.onStarvation = { [weak self] in Task { @MainActor in self?.recover() } }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName:AVAudioSession.interruptionNotification,object:nil,queue:.main) { [weak self] note in
             Task { @MainActor [weak self] in self?.interruption(note) }
@@ -42,9 +45,17 @@ final class BackgroundAudio {
         })
     }
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
-    func start() { wanted = true; if !interrupted { activate() } }
+    func start() {
+        guard !wanted else { return }
+        wanted = true; buffer.enable(true)
+        onChange?(false,false,"بانتظار صوت PS5 الحقيقي؛ تشغيل الخلفية غير مثبت بعد")
+    }
     func recover(foreground: Bool = false) {
         guard wanted else { return }
+        guard buffer.live else {
+            if engine != nil { engine?.stop(); engine = nil; onChange?(false,interrupted,"انقطع صوت PS5؛ لا يوجد صوت مولد لإبقاء التطبيق نشطًا") }
+            return
+        }
         // Foreground reactivation is an additional opportunity if the system did
         // not deliver interruption-ended. Never contend with another audible app.
         let now = ProcessInfo.processInfo.systemUptime
@@ -53,27 +64,24 @@ final class BackgroundAudio {
                   foreground || now-lastRecoveryAttempt >= 15 else { return }
             interrupted = false
         }
-        if engine?.isRunning != true && (foreground || now-lastRecoveryAttempt >= 15) { activate() }
+        if engine?.isRunning != true && (foreground || now-lastRecoveryAttempt >= 2) { activate() }
     }
     private func activate() {
-        guard wanted, !interrupted, engine?.isRunning != true else { return }
+        guard wanted, buffer.live, !interrupted, engine?.isRunning != true else { return }
         lastRecoveryAttempt = ProcessInfo.processInfo.systemUptime
         do {
             try session.setCategory(.playback,mode:.default,options:[.mixWithOthers])
             try session.setPreferredIOBufferDuration(0.1)
             try session.setActive(true)
             let engine = AVAudioEngine()
-            let format = AVAudioFormat(standardFormatWithSampleRate:44100,channels:1)!
-            let source = AVAudioSourceNode(format:format) { silent,_,_,buffers -> OSStatus in
-                silent.pointee = true
-                for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
-                    if let bytes = buffer.mData { memset(bytes,0,Int(buffer.mDataByteSize)) }
-                }
+            let format = AVAudioFormat(standardFormatWithSampleRate:48000,channels:2)!
+            let source = AVAudioSourceNode(format:format) { [buffer] silence,_,frames,buffers -> OSStatus in
+                silence.pointee = ObjCBool(!buffer.render(Int(frames),into:UnsafeMutableAudioBufferListPointer(buffers)))
                 return noErr
             }
             engine.attach(source); engine.connect(source,to:engine.mainMixerNode,format:format)
             engine.prepare(); try engine.start(); self.engine = engine
-            onChange?(true,false,"تجربة الصوت الصامت نشطة؛ استمرار الترجمة بالخلفية غير مضمون")
+            onChange?(true,false,"صوت PS5 الحقيقي نشط؛ اختبر وصول حوار جديد أثناء القفل")
         } catch {
             engine?.stop(); engine = nil
             onChange?(false,false,"تعذر تفعيل تجربة الخلفية · \((error as NSError).code)")
@@ -96,7 +104,7 @@ final class BackgroundAudio {
         }
     }
     func stop() {
-        wanted = false; interrupted = false; engine?.stop(); engine = nil
+        wanted = false; interrupted = false; buffer.enable(false); engine?.stop(); engine = nil
         try? session.setActive(false,options:.notifyOthersOnDeactivation)
         onChange?(false,false,"تجربة الخلفية متوقفة")
     }

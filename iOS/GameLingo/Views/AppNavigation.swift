@@ -57,6 +57,11 @@ private struct HomeContent: View {
             }
             Section("مكان عرض الترجمة") {
                 DestinationPicker(selection:$model.gameOptions.destination,identifier:"home.destination")
+                if model.gameOptions.destination == .twitch {
+                    NavigationLink("إعداد Twitch وحساب قناة PS5") { TwitchSettingsView(output:model.twitch) }
+                    TwitchStatusRow(output:model.twitch)
+                    Text("يلزم بث مباشر وDisplay Chat على PS5؛ النص المرسل قد يكون عامًا. إعدادات مظهر TV لا تؤثر على دردشة PS5.").font(.footnote).foregroundColor(.secondary)
+                }
                 if model.gameOptions.destination.phoneEnabled {
                     NavigationLink { PhoneTranslationView() } label: { Label("فتح شاشة الترجمة على الآيفون",systemImage:"iphone") }
                     Text("تظهر العربية داخل GameLingo؛ لا يلزم اقتران تلفزيون.").font(.footnote).foregroundColor(.secondary)

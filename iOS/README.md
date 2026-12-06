@@ -1,5 +1,22 @@
 # GameLingo for iPhone
 
+## Current source iteration: optional Twitch output (2026-12-06)
+
+The latest source base is `ab3d135` / `ios-v0.6.1-dialogue-parts.1`, not the older
+simulator checkpoints described below. The current local iteration adds optional
+text-only Twitch chat output, Public-client PKCE OAuth, bounded/no-replay delivery,
+and actual PS5 audio playback in place of the former silent-audio experiment.
+Read [the implementation and device acceptance report](../validation/TWITCH-OUTPUT-IMPLEMENTATION-AR.md)
+for the exact source, official references, checks actually run, account registration,
+and the outstanding locked-screen/PS5 HDMI tests. No native compilation or locked
+screen / HDMI acceptance is claimed for this iteration yet. The existing automatic
+menu translation switch already gates both discovery and registered menus.
+
+The following historical checkpoint details are retained for context. Their older
+foreground-only statements are superseded by the current source/report; background
+execution remains conditional on real audio/system permission and needs physical
+verification of *new* dialogue, not just a live socket or audible playback.
+
 Current accepted simulator checkpoint: [unregistered menus on demand and optional reading suggestions](../validation/CURRENT-MENU-1-RESULTS-AR.md), with 204 Core / 51 passed Native tests, two declared simulator skips, a verified unsigned IPA and 20 reviewed RTL screenshots. Physical-device acceptance remains pending. [Resume notes](../validation/CURRENT-MENU-1-RESUME-AR.md) retain failed-run evidence and subsequent work. Earlier [UI results](../validation/UI-SETUP-2-RESUME-AR.md) and [play-preview delivery](PLAY-PREVIEW-1.md) are historical checkpoints, not certification of later code.
 
 Published preview: [iPhone UI and menus](https://github.com/Aljjulanda/GameLingo/releases/tag/ios-v0.4.0-preview.2), unsigned IPA from the accepted build, internal version still 0.4.0 (10). [TV UI 0.8.0-preview.1](https://github.com/Aljjulanda/GameLingo/releases/tag/tv-v0.8.0-preview.1) is a separate compatible update. No physical-device acceptance is implied by publication.
@@ -61,7 +78,7 @@ Open `GameLingo.xcodeproj` after preparation. Source changes can be registered d
 4. Register PS5 with the **secondary streaming account's** Base64 8-byte PSN Account ID and the console's 8-digit link code. No PSN password/token is requested by this app. Start the console with its controller if necessary.
 5. Start the TV connection on iPhone. In the existing TV app enter the iPhone address in its existing computer-address field, plus the 12-hex-fingerprint/6-digit-PIN code. Existing Windows pairing is independent; switching source requires pairing to that source again. No TV APK update is required by this implementation.
 6. Import the existing Windows `settings.json` under Subtitle Settings if you want the saved appearance instead of iPhone defaults. The current TV protocol has no settings-read API, so iPhone cannot silently retrieve the TV's saved style. Controls sync and preview live.
-7. Choose the saved console, prepare the model, and start translation. Keep HDMI gameplay/controller on the main account. Keep GameLingo foreground/unlocked; leaving the app stops sessions and WSS. Optional dimming restores the prior brightness on stop/background.
+7. Choose the saved console, prepare the model, and start translation. Keep HDMI gameplay/controller on the main account. For locked-screen evaluation, enable actual PS5 audio under background settings and follow the current device acceptance report above. Optional dimming is separate from locking and cannot satisfy that test.
 
 ## Known limitations and required acceptance
 
@@ -69,7 +86,7 @@ Open `GameLingo.xcodeproj` after preparation. Source changes can be registered d
 - PS5 discovery/pairing, login PIN behavior, account/controller coexistence, reconnection and stream decoding require physical-device verification. The existing guide's second-account workflow is evidence from Windows, not iPhone validation.
 - Native CTranslate2, SentencePiece and Chiaki compile on the primary runner. The original model's physical iPhone latency, accuracy, memory, battery and thermal behavior have not been benchmarked. No comparative device measurements support a superiority claim.
 - Model redistribution terms are unresolved in its metadata; release IPA excludes weights. See `THIRD_PARTY.md`.
-- No locked-screen streaming, background mode entitlement, cloud translation, dialogue history, replay, menu translation, controller input UI, Internet Remote Play or PSN OAuth login is implemented.
+- Current source includes conditional background execution, automatic/on-demand menus and optional Twitch output. Locked-screen translation on a physical iPhone and Twitch Display Chat on PS5 HDMI are **not yet verified**. Cloud translation, controller input UI, Internet Remote Play and PSN OAuth login remain outside this implementation.
 - Optional nearby-context translation is omitted; it remains absent/disabled rather than guessing source-to-TV coordinates.
 - Reading expiry/stacking tests are preserved in the unchanged TV implementation. iOS does not implement a second renderer/timer.
 - Performance values report processing latency, frame count/drop count, bounded translation depth, sampling cap, network status, available process memory and thermal state. No fabricated CPU/GPU counters.

@@ -22,7 +22,10 @@ private struct SetupGuideContent: View {
         Form {
             Section("1. أين تريد عرض العربية؟") {
                 DestinationPicker(selection:$model.gameOptions.destination,identifier:"setup.destination")
-                Text(model.gameOptions.destination == .phone ? "الآيفون مستقل عن اقتران التلفزيون. تحتاج مصدر صورة PS5 في كل الحالات." : "اختر الآيفون فقط إذا أردت البدء دون تلفزيون.")
+                if model.gameOptions.destination == .twitch {
+                    NavigationLink("ربط Twitch وخطوات PS5") { TwitchSettingsView(output:model.twitch) }
+                }
+                Text(model.gameOptions.destination == .twitch ? "لا يلزم مستقبل GameLingo TV. تحتاج مصدر Remote Play محليًا وبث Twitch مباشرًا وDisplay Chat على PS5." : model.gameOptions.destination == .phone ? "الآيفون مستقل عن اقتران التلفزيون. تحتاج مصدر صورة PS5 في كل الحالات." : "اختر الآيفون فقط إذا أردت البدء دون تلفزيون.")
                     .font(.footnote).foregroundColor(.secondary)
             }
             Section("2. جهّز الترجمة المحلية") {

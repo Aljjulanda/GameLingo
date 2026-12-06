@@ -31,3 +31,11 @@ Changes: eight-item compressed queue, synchronous VideoToolbox submission on the
 The runtime language package is the desktop's exact `argos-en_ar-1.0` archive: 88,502,631 bytes, SHA-256 `e2a6e84337f7ebbb55f9dc61dcba3a861c0d786ae5a46fa198fd8d6473f5c775`. The supplied archive metadata has no explicit model license field; its README names OpenSubtitles/UNPC corpora and Stanza. Do not substitute the Argos runtime's MIT license for the model's terms. Model redistribution rights remain unresolved; weights are not committed or bundled in the release app. The user can download from the original HTTPS source or import their existing exact package. CI downloads it solely as a test fixture, not an IPA resource.
 
 Primary references: [Chiaki-ng](https://github.com/chiaki-ng/chiaki-ng), [Pylux](https://github.com/ForWard-Technologies-LLC/Pylux), [TP Play](https://github.com/mB14ck22/tp-play), [CTranslate2 build options](https://opennmt.net/CTranslate2/installation.html), [CTranslate2 quantization](https://opennmt.net/CTranslate2/quantization.html), [OpenSSL releases](https://www.openssl-library.org/source/), [Argos model-license discussion](https://github.com/argosopentech/argos-translate/issues/533).
+# Optional Remote Play audio output (Twitch / locked-screen iteration)
+
+Opus 1.5.2, pinned at `ddbe48383984d56acd9e1ab6a090c54ca6b735a6`, is enabled
+inside the existing Chiaki build for actual PS5 audio decoding. It uses the
+upstream BSD-style license; the existing notice collector includes the Opus
+COPYING/license files from the native build source directory. No microphone or
+audio recording is added. Native compilation and real-device acceptance of this
+iteration are pending; see `../validation/TWITCH-OUTPUT-IMPLEMENTATION-AR.md`.
