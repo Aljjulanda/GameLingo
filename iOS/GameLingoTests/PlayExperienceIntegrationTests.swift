@@ -468,15 +468,15 @@ final class PlayExperienceIntegrationTests: XCTestCase {
             if trace.count > 40 { trace.removeFirst() }
         }
         pipeline.start(roi:.dialogue,mode:.balanced)
-        func feed(_ pixels: CVPixelBuffer, until done: () -> Bool) async throws {
+        func feed(_ stage: String, _ pixels: CVPixelBuffer, until done: () -> Bool) async throws {
             let began = ProcessInfo.processInfo.systemUptime
             repeat {
                 pipeline.offer(pixels)
                 try await Task.sleep(nanoseconds:150_000_000)
             } while !done() && ProcessInfo.processInfo.systemUptime-began < 25
-            XCTAssertTrue(done(),"Source-to-output fixture timed out: \(trace)")
+            XCTAssertTrue(done(),"Source-to-output fixture timed out at \(stage): \(trace)")
         }
-        try await feed(frame([("Settings",CGPoint(x:140,y:140),.white),("Audio",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
+        try await feed("initial settings",frame([("Settings",CGPoint(x:140,y:140),.white),("Audio",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
             sources.isSuperset(of:["Audio","Back"])
         }
         options.allowedMenus = [AllowedMenu(title:"Unseen saved screen",region:SourceBox(x:0,y:0,w:1,h:1),anchors:[
@@ -485,27 +485,27 @@ final class PlayExperienceIntegrationTests: XCTestCase {
             MenuAnchor(text:"Return to camp",box:SourceBox(x:0.1,y:0.4,w:0.3,h:0.04))])]
         XCTAssertTrue(options.usesConfiguredMenus)
         pipeline.configureMenus(options) // An absent saved screen must not suppress automatic discovery.
-        try await feed(frame([("Subtitles",CGPoint(x:140,y:140),.white),("Off",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
+        try await feed("submenu off",frame([("Subtitles",CGPoint(x:140,y:140),.white),("Off",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
             sources.isSuperset(of:["Subtitles","Off"]) && !sources.contains("Audio")
         }
-        try await feed(frame([("Subtitles",CGPoint(x:140,y:140),.white),("On",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
+        try await feed("submenu on",frame([("Subtitles",CGPoint(x:140,y:140),.white),("On",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
             sources.isSuperset(of:["Subtitles","On"]) && !sources.contains("Off")
         }
-        try await feed(frame([("Escape the police",CGPoint(x:100,y:100),.white),("POLICE",CGPoint(x:700,y:380),.white)])) {
+        try await feed("objective",frame([("Escape the police",CGPoint(x:100,y:100),.white),("POLICE",CGPoint(x:700,y:380),.white)])) {
             sources == ["Escape the police"]
         }
-        try await feed(frame([("Messages",CGPoint(x:140,y:140),.white),("We should meet at dawn.",CGPoint(x:140,y:240),.white)])) {
+        try await feed("phone",frame([("Messages",CGPoint(x:140,y:140),.white),("We should meet at dawn.",CGPoint(x:140,y:240),.white)])) {
             sources.contains("We should meet at dawn.") && !sources.contains("Escape the police")
         }
-        try await feed(frame([("Press X to continue",CGPoint(x:140,y:140),.white)])) {
+        try await feed("tutorial",frame([("Press X to continue",CGPoint(x:140,y:140),.white)])) {
             sources == ["Press X to continue"]
         }
         let hitsBeforeReturn = cacheHits
-        try await feed(frame([("Settings",CGPoint(x:140,y:140),.white),("Audio",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
+        try await feed("cached settings",frame([("Settings",CGPoint(x:140,y:140),.white),("Audio",CGPoint(x:140,y:240),.white),("Back",CGPoint(x:140,y:340),.white)])) {
             sources.isSuperset(of:["Audio","Back"]) && cacheHits > hitsBeforeReturn
         }
         let before = clears
-        try await feed(frame([("We should leave now.",CGPoint(x:370,y:540),.white)])) { dialogue && sources.isEmpty && clears > before }
+        try await feed("return to dialogue",frame([("We should leave now.",CGPoint(x:370,y:540),.white)])) { dialogue && sources.isEmpty && clears > before }
         let stopped = expectation(description:"Automatic OCR owners drained")
         pipeline.stop { stopped.fulfill() }
         await fulfillment(of:[stopped],timeout:30)

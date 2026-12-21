@@ -1,0 +1,27 @@
+{
+  "run": 140,
+  "run_url": "https://github.com/Aljjulanda/GameLingo/actions/runs/50758149748",
+  "commit": "f8b6cfe7c85de561f47b51112689f74dbe618655",
+  "overall": "failure",
+  "native_dependencies": "passed",
+  "archive_and_unsigned_packaging": "passed; required later test gate failed, IPA was not uploaded",
+  "portable_core_tests": "292 tests enumerated; step passed",
+  "apple_tests": {
+    "total": 114,
+    "passed": 107,
+    "skipped": 6,
+    "failed": 1
+  },
+  "focused_passed_tests": [
+    "AppleIntegrationTests/testAudioInterruptionRestorationCannotOverrideManualStop",
+    "AppleIntegrationTests/testAudioSwitchRetiresPreviousSourceAndRealAudioStillRequiresPCM",
+    "AppleIntegrationTests/testRealAndSilentRenderersStaySeparateAndRealUnderrunsStayBounded",
+    "AppleIntegrationTests/testSilentModeSurvivesRouteAndServiceResetButCannotOverrideInterruption",
+    "RemoteAudioBufferTests/testDisabledAndUnsupportedFormatsCannotClaimLivePlayback",
+    "RemoteAudioBufferTests/testPlaybackUsesActualStereoPCMAndBoundsLatency",
+    "PlayExperienceIntegrationTests/testAutomaticMenusOffDoesNotRunSpatialDiscoveryOnRealFrames"
+  ],
+  "failed_test": "PlayExperienceIntegrationTests/testAutomaticMenuSubmenuObjectiveAndDialogueUseActualFrameOutput",
+  "failure_stage": "tutorial: Press X to continue; source-to-output timeout",
+  "physical_iphone_lock_validation": "not performed"
+}

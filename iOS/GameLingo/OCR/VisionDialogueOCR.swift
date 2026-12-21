@@ -15,16 +15,18 @@ final class BackgroundComputePolicy {
 final class VisionDialogueOCR {
 #if targetEnvironment(simulator)
     // The simulator shares its Vision/Metal service across independent OCR
-    // owners. Keep synthetic runs on CPU and serialize service submissions;
-    // physical iPhones retain their existing foreground compute policy.
-    private static let simulatorRequests = NSLock()
+    // owners. A serial FIFO gives the utility menu worker a turn even when
+    // the dialogue worker keeps submitting reads. An unfair lock can starve
+    // that worker. Physical iPhones retain their existing compute policy.
+    private static let simulatorRequests = DispatchQueue(label:"dev.gamelingo.simulator.vision",qos:.userInitiated)
 #endif
     private func perform(_ handler: VNImageRequestHandler, requests: [VNRequest]) throws {
         let probe = PipelineProbe.begin(.vision); defer { PipelineProbe.end(probe) }
 #if targetEnvironment(simulator)
-        Self.simulatorRequests.lock(); defer { Self.simulatorRequests.unlock() }
-#endif
+        try Self.simulatorRequests.sync { try handler.perform(requests) }
+#else
         try handler.perform(requests)
+#endif
     }
     private let request: VNRecognizeTextRequest = {
         let request = VNRecognizeTextRequest()
