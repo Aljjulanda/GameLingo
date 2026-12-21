@@ -15,7 +15,7 @@ final class AppModel: ObservableObject {
             pipeline.configure(mode:settings.mode,thermal:ProcessInfo.processInfo.thermalState.rawValue,lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
             if oldValue.advanced != settings.advanced { pipeline.configureAdvanced(settings.advanced) }
             if oldValue.sourceCover.enabled != settings.sourceCover.enabled { pipeline.configureSourceCover(settings.sourceCover.enabled) }
-            if oldValue.advanced.backgroundAudio != settings.advanced.backgroundAudio && !applyingProfile { updateBackgroundExperiment() }
+            if oldValue.advanced.backgroundAudioMode != settings.advanced.backgroundAudioMode && !applyingProfile { updateBackgroundExperiment() }
             if oldValue.display != settings.display || oldValue.sourceCover != settings.sourceCover || oldValue.advanced.showSpeakers != settings.advanced.showSpeakers || oldValue.advanced.speakerColor != settings.advanced.speakerColor { scheduleStyle() }
             saveCurrentProfile()
         }
@@ -158,7 +158,7 @@ final class AppModel: ObservableObject {
     private var profileStore: GameProfileStore?
     private var applyingProfile = false
     private var profileReady = false
-    private var retainedProfileBackgroundAudio: Bool?
+    private var retainedProfileBackgroundAudio: BackgroundAudioMode?
     private var configuredPackKey = ""
     private var profileSelection: String?
     private var regionTicket: UUID?
@@ -267,7 +267,7 @@ final class AppModel: ObservableObject {
     }
     private func optionsSnapshot() -> GameOptions {
         var value = gameOptions; value.display = settings.display; value.dialogueRegion = settings.roi; value.advanced = settings.advanced; value.quality = quality
-        if let saved = retainedProfileBackgroundAudio { value.advanced.backgroundAudio = saved }
+        if let saved = retainedProfileBackgroundAudio { value.advanced.backgroundAudioMode = saved }
         value.packEnabled = packLibrary.state.registry.packs.first(where:{$0.manifest.gameId == currentGame})?.enabled ?? gameOptions.packEnabled
         return value
     }
@@ -293,7 +293,7 @@ final class AppModel: ObservableObject {
             var migration = optionsSnapshot(); migration.packEnabled = packEnabled
             try profileStore.ensure(id,title:title,migration:migration,packEnabled:packEnabled)
             let value = profileStore.profile(id)!.effective
-            retainedProfileBackgroundAudio = policy.wanted ? value.advanced.backgroundAudio : nil
+            retainedProfileBackgroundAudio = policy.wanted ? value.advanced.backgroundAudioMode : nil
             applyingProfile = true; profileReady = true; currentGame = id; gameOptions = value
             var display = value.display
             display.revision = max(settings.display.revision+1,Int64(Date().timeIntervalSince1970*1000))
@@ -413,6 +413,7 @@ final class AppModel: ObservableObject {
         value["menus_enabled"] = String(gameOptions.menusEnabled)
         value["configured_menu_count"] = String(gameOptions.allowedMenus.count)
         value["background_audio"] = String(settings.advanced.backgroundAudio)
+        value["background_audio_mode"] = settings.advanced.backgroundAudioMode.rawValue
         value["low_power"] = String(ProcessInfo.processInfo.isLowPowerModeEnabled)
         value["legacy_summary_scope"] = "memory checkpoints and stage summaries are process snapshots; events and resources are session-scoped; TV freshness is explicit"
         value["quality_flags"] = String(decoding:(try? JSONEncoder().encode(quality)) ?? Data(),as:UTF8.self)
@@ -628,7 +629,7 @@ final class AppModel: ObservableObject {
         } catch { errorMessage = error.localizedDescription; consoles = [] }
         policy.network = false
         if SessionIntentStore.load(), consoles.contains(where:{ $0.id == settings.selectedConsoleID }) {
-            policy.start(); running = true; policy.experimentalAudio = settings.advanced.backgroundAudio
+            policy.start(); running = true; policy.audioMode = settings.advanced.backgroundAudioMode
             sessionStatus = "الجلسة السابقة مطلوبة؛ بانتظار النموذج والشبكة"
             UIDevice.current.isBatteryMonitoringEnabled = true
         }
@@ -671,13 +672,22 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let wasInterrupted = self.policy.interrupted
             self.audioStatus = text; self.policy.audioActive = active; self.policy.interrupted = interrupted
-            SessionReportRecorder.shared.event("audio.state",token:self.diagnosticToken,fields:["active":String(active),"interrupted":String(interrupted),"wanted":String(self.policy.wanted),"foreground":String(self.policy.foreground)])
+            SessionReportRecorder.shared.event("audio.state",token:self.diagnosticToken,fields:["mode":self.audio.mode.rawValue,"active":String(active),"interrupted":String(interrupted),"wanted":String(self.policy.wanted),"foreground":String(self.policy.foreground)])
             if interrupted && !wasInterrupted && self.policy.wanted {
                 self.audioInterruptions += 1; self.recordSession("audio.interruption",text)
                 self.recoveryEvidence.interrupted(now:ProcessInfo.processInfo.systemUptime,previousID:self.lastPublishedCue)
             }
             if active && wasInterrupted { self.recordSession("audio.restored",text); self.recoveryEvidence.restore() }
-            if active { self.endExecutionGrace() }
+            if active {
+                self.endExecutionGrace()
+                // Resume work suspended during a mode switch/PCM wait without
+                // re-entering audio activation from its synchronous callback.
+                let epoch = self.policy.epoch
+                Task { @MainActor [weak self] in
+                    guard let self, self.policy.accepts(epoch), self.policy.audioActive else { return }
+                    self.recoverSession()
+                }
+            }
             else if self.policy.wanted && !self.policy.foreground { self.beginExecutionGrace() }
         }
         audio.onRecovery = { [weak self] in self?.recoverSession() }
@@ -790,7 +800,7 @@ final class AppModel: ObservableObject {
         if policy.wanted && lastSystemSample > 0 && now-lastSystemSample > 8 { recordSession("execution.callback_gap","Main callback gap=\(Int(now-lastSystemSample))s; OS suspension is not confirmed") }
         lastSystemSample = now; remote.sampleHealth(); audio.recover()
         if running {
-            SessionReportRecorder.shared.event("audio.pcm_progress",token:diagnosticToken,fields:audio.buffer.progress,every:15)
+            SessionReportRecorder.shared.event("audio.pcm_progress",token:diagnosticToken,fields:audio.buffer.progress.merging(["mode":audio.mode.rawValue]) { _,new in new },every:15)
             SessionReportRecorder.shared.event("twitch.progress",token:diagnosticToken,fields:["enabled":String(gameOptions.destination == .twitch),"accepted":String(twitch.accepted),"rejected":String(twitch.rejected),"uncertain":String(twitch.uncertain),"depth":String(twitch.queueDepth)],every:15)
         }
         let usage = resources.sample(); cpuPercent = usage.cpu; residentMegabytes = Double(usage.residentBytes)/1048576
@@ -858,7 +868,7 @@ final class AppModel: ObservableObject {
             outputFence.invalidate()
             configureMenuOptions()
             packLibrary.store.resetMetrics()
-            policy.start(); policy.experimentalAudio = settings.advanced.backgroundAudio
+            policy.start(); policy.audioMode = settings.advanced.backgroundAudioMode
             SessionIntentStore.save(true); batteryUsed = nil; UIDevice.current.isBatteryMonitoringEnabled = true
             displayedIDs.removeAll(); backgroundDeliveries = 0
             remoteMetrics = RemoteMetrics(); audioInterruptions = 0; networkInterruptions = 0
@@ -875,8 +885,8 @@ final class AppModel: ObservableObject {
             pipeline.configureTwitch(gameOptions.destination == .twitch)
             twitch.select(gameOptions.destination == .twitch); twitch.begin()
             sessionStatus = "جارٍ بدء الجلسة"; recoveryAttempts = 0
-            remote.setAudioEnabled(policy.experimentalAudio)
-            if policy.experimentalAudio { audio.start() }
+            remote.setAudioEnabled(policy.audioMode.receivesRemoteAudio)
+            if policy.audioMode != .off { audio.start(mode:policy.audioMode) }
             try remote.connect(console)
             pipeline.start(roi:settings.roi,mode:settings.mode); pipelineActive = true; running = true
             if !policy.foreground {
@@ -971,9 +981,11 @@ final class AppModel: ObservableObject {
     }
     func updateBackgroundExperiment() {
         retainedProfileBackgroundAudio = nil // An explicit preference change owns this setting.
-        policy.experimentalAudio = settings.advanced.backgroundAudio
-        remote.setAudioEnabled(policy.experimentalAudio && policy.wanted)
-        if policy.wanted && policy.experimentalAudio { audio.start() }
+        let previous = policy.audioMode
+        policy.audioMode = settings.advanced.backgroundAudioMode
+        SessionReportRecorder.shared.event("audio.mode_changed",token:diagnosticToken,fields:["previous":previous.rawValue,"selected":policy.audioMode.rawValue,"wanted":String(policy.wanted)])
+        remote.setAudioEnabled(policy.audioMode.receivesRemoteAudio && policy.wanted)
+        if policy.wanted && policy.audioMode != .off { audio.start(mode:policy.audioMode) }
         else { audio.stop() }
     }
     private func beginExecutionGrace() {
@@ -1019,9 +1031,8 @@ final class AppModel: ObservableObject {
         guard modelReady else { sessionStatus = "بانتظار جاهزية نموذج الترجمة"; return }
         guard ProcessInfo.processInfo.thermalState != .critical else { sessionStatus = "بانتظار انخفاض الحرارة"; return }
         guard policy.network else { sessionStatus = "بانتظار الشبكة"; return }
-        if policy.experimentalAudio && !audio.wanted { audio.start() }
-        else { audio.recover() }
-        remote.setAudioEnabled(policy.experimentalAudio)
+        if policy.audioMode != .off { audio.start(mode:policy.audioMode) }
+        remote.setAudioEnabled(policy.audioMode.receivesRemoteAudio)
         guard policy.canRecover else { sessionStatus = "بانتظار السماح بالتنفيذ"; return }
         refreshAddresses()
         guard !addresses.isEmpty else { sessionStatus = "بانتظار عنوان Wi-Fi محلي"; scheduleRecovery(); return }

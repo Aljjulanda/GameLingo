@@ -1,20 +1,32 @@
 import AVFAudio
 import UIKit
 
-/// Opt-in playback of actual PS5 PCM. Audio playback alone is not proof of
-/// ongoing OCR, translation or delivery while the phone is locked.
+@MainActor
+protocol BackgroundAudioPlayback: AnyObject {
+    var isRunning: Bool { get }
+    func stop()
+}
+
+/// One optional source at a time: actual PS5 PCM or an explicit silent
+/// experiment. Playback alone does not prove locked-screen translation.
 @MainActor
 final class BackgroundAudio {
     var onChange: ((Bool,Bool,String) -> Void)?
     var onRecovery: (() -> Void)?
-    private var engine: AVAudioEngine?
+    private var engine: BackgroundAudioPlayback?
+    private let makePlayback: (BackgroundAudioMode,RemoteAudioBuffer) throws -> BackgroundAudioPlayback
     let buffer = RemoteAudioBuffer()
     private var observers: [NSObjectProtocol] = []
-    private(set) var wanted = false
+    private(set) var mode: BackgroundAudioMode = .off
+    var wanted: Bool { mode != .off }
     private(set) var interrupted = false
     private let session = AVAudioSession.sharedInstance()
     private var lastRecoveryAttempt = -100.0
-    init() {
+    convenience init() {
+        self.init(makePlayback: { try SystemBackgroundAudioPlayback(mode:$0,buffer:$1) })
+    }
+    init(makePlayback: @escaping (BackgroundAudioMode,RemoteAudioBuffer) throws -> BackgroundAudioPlayback) {
+        self.makePlayback = makePlayback
         buffer.onArrival = { [weak self] in Task { @MainActor in self?.recover() } }
         buffer.onStarvation = { [weak self] in Task { @MainActor in self?.recover() } }
         let center = NotificationCenter.default
@@ -23,14 +35,18 @@ final class BackgroundAudio {
         })
         observers.append(center.addObserver(forName:AVAudioSession.mediaServicesWereResetNotification,object:nil,queue:.main) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }; self.engine = nil
+                guard let self, self.wanted else { return }; self.engine?.stop(); self.engine = nil
                 self.onChange?(false,self.interrupted,"أُعيدت خدمات الصوت")
-                if self.wanted { self.lastRecoveryAttempt = -100; self.recover(); self.onRecovery?() }
+                if !self.interrupted { self.lastRecoveryAttempt = -100 }
+                self.recover(); self.onRecovery?()
             }
         })
         observers.append(center.addObserver(forName:AVAudioSession.routeChangeNotification,object:nil,queue:.main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.wanted else { return }
+                self.engine?.stop(); self.engine = nil
+                if !self.interrupted { self.lastRecoveryAttempt = -100 }
+                self.onChange?(false,self.interrupted,"تغيّر مخرج الصوت؛ جارٍ استعادة النمط المختار")
                 self.recover()
                 self.onRecovery?()
             }
@@ -45,14 +61,20 @@ final class BackgroundAudio {
         })
     }
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
-    func start() {
-        guard !wanted else { return }
-        wanted = true; buffer.enable(true)
-        onChange?(false,false,"بانتظار صوت PS5 الحقيقي؛ تشغيل الخلفية غير مثبت بعد")
+    func start(mode selected: BackgroundAudioMode) {
+        guard selected != .off else { stop(); return }
+        guard mode != selected else { recover(); return }
+        // Retire the previous source and its queued PCM before selecting the
+        // next. Changing modes must not override a system interruption.
+        engine?.stop(); engine = nil; mode = selected
+        if !interrupted { lastRecoveryAttempt = -100 }
+        buffer.enable(selected.receivesRemoteAudio)
+        onChange?(false,interrupted,selected == .real ? "بانتظار صوت PS5 الحقيقي؛ تشغيل الخلفية غير مثبت بعد" : "جارٍ تفعيل تجربة الصوت الصامت")
+        recover()
     }
     func recover(foreground: Bool = false) {
         guard wanted else { return }
-        guard buffer.live else {
+        guard mode.canPlay(hasPCM:buffer.live) else {
             if engine != nil { engine?.stop(); engine = nil; onChange?(false,interrupted,"انقطع صوت PS5؛ لا يوجد صوت مولد لإبقاء التطبيق نشطًا") }
             return
         }
@@ -67,25 +89,25 @@ final class BackgroundAudio {
         if engine?.isRunning != true && (foreground || now-lastRecoveryAttempt >= 2) { activate() }
     }
     private func activate() {
-        guard wanted, buffer.live, !interrupted, engine?.isRunning != true else { return }
+        guard wanted, mode.canPlay(hasPCM:buffer.live), !interrupted, engine?.isRunning != true else { return }
         lastRecoveryAttempt = ProcessInfo.processInfo.systemUptime
         do {
-            try session.setCategory(.playback,mode:.default,options:[.mixWithOthers])
-            try session.setPreferredIOBufferDuration(0.1)
-            try session.setActive(true)
-            let engine = AVAudioEngine()
-            let format = AVAudioFormat(standardFormatWithSampleRate:48000,channels:2)!
-            let source = AVAudioSourceNode(format:format) { [buffer] silence,_,frames,buffers -> OSStatus in
-                silence.pointee = ObjCBool(!buffer.render(Int(frames),into:UnsafeMutableAudioBufferListPointer(buffers)))
-                return noErr
-            }
-            engine.attach(source); engine.connect(source,to:engine.mainMixerNode,format:format)
-            engine.prepare(); try engine.start(); self.engine = engine
-            onChange?(true,false,"صوت PS5 الحقيقي نشط؛ اختبر وصول حوار جديد أثناء القفل")
+            engine = try makePlayback(mode,buffer)
+            onChange?(true,false,mode == .real ? "صوت PS5 الحقيقي نشط؛ اختبر وصول حوار جديد أثناء القفل" : "تجربة الصوت الصامت نشطة؛ استمرار الترجمة بالخلفية غير مضمون")
         } catch {
             engine?.stop(); engine = nil
             onChange?(false,false,"تعذر تفعيل تجربة الخلفية · \((error as NSError).code)")
         }
+    }
+    /// The real branch keeps its bounded underrun handling and never switches
+    /// to the generator. Silent playback never reads or requires Remote PCM.
+    nonisolated static func render(mode: BackgroundAudioMode, buffer: RemoteAudioBuffer, frames: Int,
+                                   into buffers: UnsafeMutableAudioBufferListPointer) -> Bool {
+        if mode == .real { return buffer.render(frames,into:buffers) }
+        for output in buffers {
+            if let bytes = output.mData { memset(bytes,0,Int(output.mDataByteSize)) }
+        }
+        return false
     }
     private func interruption(_ note: Notification) {
         guard wanted else { return }
@@ -104,8 +126,32 @@ final class BackgroundAudio {
         }
     }
     func stop() {
-        wanted = false; interrupted = false; buffer.enable(false); engine?.stop(); engine = nil
+        mode = .off; interrupted = false; buffer.enable(false); engine?.stop(); engine = nil
+        lastRecoveryAttempt = -100
         try? session.setActive(false,options:.notifyOthersOnDeactivation)
         onChange?(false,false,"تجربة الخلفية متوقفة")
     }
+}
+
+/// The system backend is replaceable in lifecycle tests so they exercise the
+/// service's actual transitions without requiring an audible Simulator device.
+@MainActor
+private final class SystemBackgroundAudioPlayback: BackgroundAudioPlayback {
+    private let engine = AVAudioEngine()
+    var isRunning: Bool { engine.isRunning }
+    init(mode: BackgroundAudioMode, buffer: RemoteAudioBuffer) throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback,mode:.default,options:[.mixWithOthers])
+        try session.setPreferredIOBufferDuration(0.1)
+        try session.setActive(true)
+        let format = AVAudioFormat(standardFormatWithSampleRate:48000,channels:2)!
+        let source = AVAudioSourceNode(format:format) { silence,_,frames,buffers -> OSStatus in
+            silence.pointee = ObjCBool(!BackgroundAudio.render(mode:mode,buffer:buffer,frames:Int(frames),into:UnsafeMutableAudioBufferListPointer(buffers)))
+            return noErr
+        }
+        engine.attach(source); engine.connect(source,to:engine.mainMixerNode,format:format)
+        engine.prepare()
+        do { try engine.start() } catch { engine.stop(); throw error }
+    }
+    func stop() { engine.stop() }
 }

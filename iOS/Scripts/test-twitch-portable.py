@@ -48,16 +48,36 @@ class TwitchPortableTests(unittest.TestCase):
         for required in ('"S256"', 'KeychainStore.random(32)', '"user:write:chat"', 'host:"127.0.0.1"'):
             self.assertIn(required, auth)
 
-    def test_background_depends_on_received_pcm_not_silent_generator(self):
+    def test_background_sources_are_explicit_and_real_audio_keeps_pcm_guard(self):
         audio = source('GameLingo/Services/BackgroundAudio.swift')
-        self.assertNotIn('memset(', audio)
-        self.assertIn('buffer.live', audio)
-        self.assertIn('buffer.render(', audio)
-        self.assertIn('chiaki_session_set_audio_sink', source('Native/GLRemotePlay.c'))
+        policy = source('GameLingo/Core/SessionPolicy.swift')
+        self.assertIn('self == .silent || (self == .real && hasPCM)', policy)
+        self.assertIn('receivesRemoteAudio: Bool { self == .real }', policy)
+        self.assertEqual(audio.count('mode.canPlay(hasPCM:buffer.live)'), 2)  # Recover AND activate.
+        renderer = audio.split('nonisolated static func render(', 1)[1].split('private func interruption(', 1)[0]
+        self.assertIn('if mode == .real { return buffer.render(frames,into:buffers) }', renderer)
+        self.assertLess(renderer.index('return buffer.render('), renderer.index('memset('))
+        switch = audio.split('func start(mode selected:', 1)[1].split('func recover(', 1)[0]
+        self.assertLess(switch.index('engine?.stop()'), switch.index('mode = selected'))
+        self.assertIn('buffer.enable(selected.receivesRemoteAudio)', switch)
+        self.assertIn('if !interrupted { lastRecoveryAttempt = -100 }', switch)
+        native = source('Native/GLRemotePlay.c')
+        self.assertIn('chiaki_session_set_audio_sink', native)
+        self.assertIn('if(atomic_load(&s->audio_enabled)) s->decoded_sink.frame_cb', native)
         self.assertIn('GLSessionSetAudio(session', source('GameLingo/RemotePlay/RemotePlayService.swift'))
         app = source('GameLingo/App/AppModel.swift')
+        self.assertNotIn('policy.experimentalAudio', app)
+        self.assertIn('remote.setAudioEnabled(policy.audioMode.receivesRemoteAudio && policy.wanted)', app)
+        self.assertEqual(app.count('remote.setAudioEnabled(policy.audioMode.receivesRemoteAudio)'), 2)
         self.assertIn('remote.onAudio', app)
         self.assertIn('audio.pcm_progress', app)
+        self.assertIn('"audio.mode_changed"', app)
+        self.assertIn('oldValue.advanced.backgroundAudioMode != settings.advanced.backgroundAudioMode', app)
+        self.assertIn('retainedProfileBackgroundAudio: BackgroundAudioMode?', app)
+        self.assertIn('value.advanced.backgroundAudioMode = saved', app)
+        view = source('GameLingo/Views/TranslationSettingsView.swift')
+        self.assertIn('selection:$model.settings.advanced.backgroundAudioMode', view)
+        self.assertIn('BackgroundAudioMode.allCases', view)
 
     def test_existing_automatic_menu_switch_has_both_routes_and_output_guard(self):
         options = source('GameLingo/Core/GameProfiles.swift')

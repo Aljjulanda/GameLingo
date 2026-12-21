@@ -10,6 +10,12 @@ import Network
 import AVFAudio
 @testable import GameLingo
 
+@MainActor
+private final class TestBackgroundPlayback: BackgroundAudioPlayback {
+    private(set) var isRunning = true
+    func stop() { isRunning = false }
+}
+
 final class AppleIntegrationTests: XCTestCase {
     func testFullFrameChangeGateObservesSmallTextAndHasAMaximumInterval() throws {
         let original = try visionFixture { _ in ("Audio" as NSString).draw(at:CGPoint(x:140,y:240),withAttributes:[.font:UIFont.systemFont(ofSize:32),.foregroundColor:UIColor.white]) }
@@ -468,21 +474,108 @@ final class AppleIntegrationTests: XCTestCase {
     }
     @MainActor
     func testAudioInterruptionRestorationCannotOverrideManualStop() async throws {
-        let audio = BackgroundAudio()
+        for mode in [BackgroundAudioMode.real,.silent] {
+            let audio = BackgroundAudio(makePlayback:{ _,_ in TestBackgroundPlayback() })
+            defer { audio.stop() }
+            audio.start(mode:mode) // Deterministic backend, not device validation.
+            let interrupted = expectation(description:"audio interruption event handled")
+            audio.onChange = { _,paused,_ in if paused { interrupted.fulfill() } }
+            NotificationCenter.default.post(name:AVAudioSession.interruptionNotification,object:nil,userInfo:[AVAudioSessionInterruptionTypeKey:AVAudioSession.InterruptionType.began.rawValue])
+            await fulfillment(of:[interrupted],timeout:3)
+            XCTAssertTrue(audio.wanted); XCTAssertTrue(audio.interrupted)
+            audio.onChange = nil; audio.stop()
+            let resumed = expectation(description:"no recovery after manual stop"); resumed.isInverted = true
+            audio.onRecovery = { resumed.fulfill() }
+            audio.onChange = { active,_,_ in if active { resumed.fulfill() } }
+            NotificationCenter.default.post(name:AVAudioSession.interruptionNotification,object:nil,userInfo:[AVAudioSessionInterruptionTypeKey:AVAudioSession.InterruptionType.ended.rawValue,AVAudioSessionInterruptionOptionKey:AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+            await fulfillment(of:[resumed],timeout:0.3)
+            XCTAssertFalse(audio.wanted)
+        }
+    }
+    @MainActor
+    func testAudioSwitchRetiresPreviousSourceAndRealAudioStillRequiresPCM() {
+        var engines: [TestBackgroundPlayback] = [], modes: [BackgroundAudioMode] = []
+        let audio = BackgroundAudio(makePlayback:{ mode,_ in
+            XCTAssertTrue(engines.allSatisfy { !$0.isRunning },"Never run two sources together")
+            let engine = TestBackgroundPlayback(); engines.append(engine); modes.append(mode); return engine
+        })
         defer { audio.stop() }
-        audio.start() // Simulator activation is not physical background validation.
-        let interrupted = expectation(description:"audio interruption event handled")
-        audio.onChange = { _,paused,_ in if paused { interrupted.fulfill() } }
+        audio.start(mode:.real); audio.recover(foreground:true)
+        XCTAssertTrue(audio.wanted); XCTAssertFalse(audio.buffer.live); XCTAssertTrue(modes.isEmpty)
+        audio.start(mode:.silent); audio.recover(foreground:true)
+        XCTAssertEqual(modes,[.silent]); XCTAssertTrue(engines[0].isRunning)
+        XCTAssertFalse(audio.buffer.live,"Silent playback starts with no source PCM")
+        audio.start(mode:.real)
+        XCTAssertFalse(engines[0].isRunning); XCTAssertEqual(modes,[.silent])
+        let samples = [Int16](repeating:8192,count:960)
+        samples.withUnsafeBufferPointer { audio.buffer.append($0.baseAddress!,frames:480,channels:2,rate:48000) }
+        audio.recover(foreground:true)
+        XCTAssertEqual(modes,[.silent,.real]); XCTAssertTrue(engines[1].isRunning)
+        audio.buffer.enable(false) // Deterministic source loss; no two-second wall-clock wait.
+        audio.recover(foreground:true)
+        XCTAssertFalse(engines[1].isRunning); XCTAssertEqual(audio.mode,.real)
+        XCTAssertEqual(modes,[.silent,.real],"Source loss must not silently start a generator")
+        audio.start(mode:.silent)
+        XCTAssertEqual(modes,[.silent,.real,.silent]); XCTAssertFalse(audio.buffer.live)
+        samples.withUnsafeBufferPointer { audio.buffer.append($0.baseAddress!,frames:480,channels:2,rate:48000) }
+        XCTAssertFalse(audio.buffer.live,"Silent mode rejects late PS5 PCM")
+        audio.start(mode:.off); audio.recover(foreground:true)
+        XCTAssertFalse(audio.wanted); XCTAssertTrue(engines.allSatisfy { !$0.isRunning })
+        XCTAssertEqual(modes,[.silent,.real,.silent])
+    }
+    @MainActor
+    func testSilentModeSurvivesRouteAndServiceResetButCannotOverrideInterruption() async {
+        var starts = 0
+        let audio = BackgroundAudio(makePlayback:{ _,_ in starts += 1; return TestBackgroundPlayback() })
+        defer { audio.stop() }
+        audio.start(mode:.silent); XCTAssertEqual(starts,1)
+        for name in [AVAudioSession.routeChangeNotification,AVAudioSession.mediaServicesWereResetNotification] {
+            let recovered = expectation(description:"Selected silent source recovers without PCM")
+            audio.onRecovery = { recovered.fulfill() }
+            NotificationCenter.default.post(name:name,object:nil)
+            await fulfillment(of:[recovered],timeout:3)
+            XCTAssertEqual(audio.mode,.silent); XCTAssertFalse(audio.buffer.live)
+        }
+        XCTAssertEqual(starts,3)
+        audio.onRecovery = nil
+        let paused = expectation(description:"Interruption pauses source")
+        audio.onChange = { _,interrupted,_ in if interrupted { paused.fulfill() } }
         NotificationCenter.default.post(name:AVAudioSession.interruptionNotification,object:nil,userInfo:[AVAudioSessionInterruptionTypeKey:AVAudioSession.InterruptionType.began.rawValue])
-        await fulfillment(of:[interrupted],timeout:3)
-        XCTAssertTrue(audio.wanted); XCTAssertTrue(audio.interrupted)
-        audio.onChange = nil; audio.stop()
-        let resumed = expectation(description:"no recovery after manual stop"); resumed.isInverted = true
-        audio.onRecovery = { resumed.fulfill() }
-        audio.onChange = { active,_,_ in if active { resumed.fulfill() } }
+        await fulfillment(of:[paused],timeout:3)
+        audio.onChange = nil
+        audio.start(mode:.real); audio.start(mode:.silent)
+        XCTAssertTrue(audio.interrupted); XCTAssertEqual(starts,3,"Mode changes preserve interruption")
+        let restored = expectation(description:"System allows selected source to resume")
+        audio.onRecovery = { restored.fulfill() }
         NotificationCenter.default.post(name:AVAudioSession.interruptionNotification,object:nil,userInfo:[AVAudioSessionInterruptionTypeKey:AVAudioSession.InterruptionType.ended.rawValue,AVAudioSessionInterruptionOptionKey:AVAudioSession.InterruptionOptions.shouldResume.rawValue])
-        await fulfillment(of:[resumed],timeout:0.3)
-        XCTAssertFalse(audio.wanted)
+        await fulfillment(of:[restored],timeout:3)
+        XCTAssertEqual(audio.mode,.silent); XCTAssertFalse(audio.interrupted); XCTAssertEqual(starts,4)
+        audio.stop()
+        let stopped = expectation(description:"Route/reset cannot restart after manual stop"); stopped.isInverted = true
+        audio.onRecovery = { stopped.fulfill() }
+        NotificationCenter.default.post(name:AVAudioSession.routeChangeNotification,object:nil)
+        NotificationCenter.default.post(name:AVAudioSession.mediaServicesWereResetNotification,object:nil)
+        await fulfillment(of:[stopped],timeout:0.3)
+        XCTAssertEqual(starts,4); XCTAssertEqual(audio.mode,.off)
+    }
+    func testRealAndSilentRenderersStaySeparateAndRealUnderrunsStayBounded() throws {
+        let buffer = RemoteAudioBuffer(); buffer.enable(true)
+        let samples = [Int16](repeating:8192,count:8)
+        samples.withUnsafeBufferPointer { buffer.append($0.baseAddress!,frames:4,channels:2,rate:48000) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate:48000,channels:2))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat:format,frameCapacity:8)); pcm.frameLength = 8
+        let outputs = UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList)
+        XCTAssertFalse(BackgroundAudio.render(mode:.silent,buffer:buffer,frames:8,into:outputs))
+        XCTAssertEqual(buffer.progress["queued_pcm_frames"],"4","Generator must not consume PS5 PCM")
+        for channel in 0..<2 { for frame in 0..<8 { XCTAssertEqual(pcm.floatChannelData![channel][frame],0) } }
+        XCTAssertTrue(BackgroundAudio.render(mode:.real,buffer:buffer,frames:8,into:outputs))
+        for channel in 0..<2 {
+            for frame in 0..<4 { XCTAssertEqual(pcm.floatChannelData![channel][frame],0.25) }
+            for frame in 4..<8 { XCTAssertEqual(pcm.floatChannelData![channel][frame],0) }
+        }
+        XCTAssertEqual(buffer.progress["rendered_pcm_frames"],"4")
+        XCTAssertFalse(BackgroundAudio.render(mode:.real,buffer:buffer,frames:8,into:outputs))
+        buffer.enable(false); XCTAssertFalse(buffer.live)
     }
     func testResourceMetricsReadCurrentProcess() {
         var monitor = ResourceMonitor()
