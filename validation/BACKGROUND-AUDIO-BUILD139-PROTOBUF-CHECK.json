@@ -1,0 +1,18 @@
+{
+  "environment": "Windows Python 3.12; isolated package directories; actual Google protobuf version validator; no protoc, Swift, native build, app build or device execution",
+  "gencode": "7.37.0",
+  "results": [
+    {
+      "case": "old",
+      "exit_code": 1,
+      "stdout": "runtime=7.36.0",
+      "error": "google.protobuf.runtime_version.VersionError: Detected incompatible Protobuf Gencode/Runtime versions when loading nanopb.proto: gencode 7.37.0 runtime 7.36.0. Runtime version cannot be older than the linked gencode version. See Protobuf version guarantees at https://protobuf.dev/support/cross-version-runtime-guarantee."
+    },
+    {
+      "case": "fixed",
+      "exit_code": 0,
+      "stdout": "runtime=7.37.0\ngencode 7.37.0 accepted",
+      "error": null
+    }
+  ]
+}
