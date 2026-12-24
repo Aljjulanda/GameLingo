@@ -92,7 +92,7 @@ class Upgrade060PortableTests(unittest.TestCase):
         app = plistlib.loads((REPO / 'iOS/GameLingo/Resources/Info.plist').read_bytes())
         widget = plistlib.loads((REPO / 'iOS/GameLingoControls/Info.plist').read_bytes())
         for info in (app, widget):
-            self.assertEqual((info['CFBundleShortVersionString'], info['CFBundleVersion']), ('0.6.1', '18'))
+            self.assertEqual((info['CFBundleShortVersionString'], info['CFBundleVersion']), ('0.6.2', '19'))
         gradle = (REPO / 'android-tv/app/build.gradle').read_text(encoding='utf-8')
         self.assertRegex(gradle, r'versionCode\s+18\b')
         self.assertRegex(gradle, r"versionName\s+'0.6.1'")
